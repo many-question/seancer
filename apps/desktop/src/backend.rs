@@ -155,8 +155,8 @@ mod tests {
         let mut cmd = Command::new(&bin);
         cmd.current_dir(&dir)
             .env("SEANCER_CONFIG", dir.join("config.toml"))
-            .env("LOCALAPPDATA", &dir)
-            .env("XDG_STATE_HOME", &dir);
+            .env("LOCALAPPDATA", dir.join("state"))
+            .env("XDG_STATE_HOME", dir.join("state"));
         let (mut backend, info) = Backend::launch(cmd).unwrap();
         let addr = info.origin.strip_prefix("http://").unwrap();
         assert!(std::net::TcpStream::connect(addr).is_ok());

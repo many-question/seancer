@@ -324,8 +324,10 @@ func execute(s Spec, base string) error {
 	}
 	defer f.Close()
 	for _, fd := range []int{1, 2} {
-		if err = syscall.Dup2(int(f.Fd()), fd); err != nil {
-			return err
+		if int(f.Fd()) != fd {
+			if err = syscall.Dup3(int(f.Fd()), fd, 0); err != nil {
+				return err
+			}
 		}
 	}
 	path, err := exec.LookPath(argv[0])

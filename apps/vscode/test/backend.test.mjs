@@ -24,7 +24,7 @@ test('real seancer ui, streaming, downloads and EOF shutdown', {timeout:120000},
   const name = process.platform==='win32'?'seancer.exe':'seancer'
   const bin = path.join(dir,name)
   const env = {...process.env,CGO_ENABLED:'0',SEANCER_CONFIG:path.join(dir,'config.toml'),
-    LOCALAPPDATA:dir,XDG_STATE_HOME:dir}
+    LOCALAPPDATA:path.join(dir,'state'),XDG_STATE_HOME:path.join(dir,'state')}
   let child
   let released
   const disconnected = new Promise(resolve=>{released=resolve})
