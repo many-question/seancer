@@ -218,37 +218,66 @@ func (m bind) mount(root string) error {
 	if strings.HasPrefix(m.Target, "/dev/") {
 		flags &^= syscall.MS_NODEV
 	}
-	if err = syscall.Mount("", dst, "", flags, ""); err != nil {
+	// Unprivileged MS_REMOUNT|MS_BIND must preserve locked flags from the source
+	// mount on both the bind target itself and any recursive child mounts.
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
 		return err
 	}
-	if info.IsDir() && !m.Writable {
-		// Recursive binds retain child mount flags. Remount each child as well.
-		data, err := os.ReadFile("/proc/self/mountinfo")
-		if err != nil {
-			return err
+	escaped := strings.NewReplacer("\\", "\\134", " ", "\\040", "\t", "\\011", "\n", "\\012").Replace(dst)
+	var topOpts string
+	type childMount struct{ target, opts string }
+	var children []childMount
+	for line := range strings.SplitSeq(string(data), "\n") {
+		f := strings.Fields(line)
+		if len(f) <= 5 {
+			continue
 		}
-		escaped := strings.NewReplacer("\\", "\\134", " ", "\\040", "\t", "\\011", "\n", "\\012").Replace(dst)
-		for line := range strings.SplitSeq(string(data), "\n") {
-			if f := strings.Fields(line); len(f) > 5 && strings.HasPrefix(f[4], escaped+"/") {
-				target := strings.NewReplacer("\\040", " ", "\\011", "\t", "\\012", "\n", "\\134", "\\").Replace(f[4])
-				child := flags
-				for option := range strings.SplitSeq(f[5], ",") {
-					switch option {
-					case "noatime":
-						child |= syscall.MS_NOATIME
-					case "nodiratime":
-						child |= syscall.MS_NODIRATIME
-					case "noexec":
-						child |= syscall.MS_NOEXEC
-					}
-				}
-				if err = syscall.Mount("", target, "", child, ""); err != nil {
-					return fmt.Errorf("child %s: %w", target, err)
-				}
-			}
+		if f[4] == escaped {
+			topOpts = f[5]
+		} else if info.IsDir() && !m.Writable && strings.HasPrefix(f[4], escaped+"/") {
+			target := strings.NewReplacer("\\040", " ", "\\011", "\t", "\\012", "\n", "\\134", "\\").Replace(f[4])
+			children = append(children, childMount{target, f[5]})
+		}
+	}
+	if err = syscall.Mount("", dst, "", preserveMountFlags(flags, topOpts), ""); err != nil {
+		return err
+	}
+	for _, c := range children {
+		if err = syscall.Mount("", c.target, "", preserveMountFlags(flags, c.opts), ""); err != nil {
+			return fmt.Errorf("child %s: %w", c.target, err)
 		}
 	}
 	return nil
+}
+
+func preserveMountFlags(flags uintptr, opts string) uintptr {
+	if opts == "" {
+		return flags
+	}
+	var atime bool
+	for option := range strings.SplitSeq(opts, ",") {
+		switch option {
+		case "noatime":
+			flags |= syscall.MS_NOATIME
+			atime = true
+		case "nodiratime":
+			flags |= syscall.MS_NODIRATIME
+		case "relatime":
+			flags |= syscall.MS_RELATIME
+			atime = true
+		case "noexec":
+			flags |= syscall.MS_NOEXEC
+		case "nosuid":
+			flags |= syscall.MS_NOSUID
+		case "nodev":
+			flags |= syscall.MS_NODEV
+		}
+	}
+	if !atime {
+		flags |= syscall.MS_STRICTATIME
+	}
+	return flags
 }
 
 func execute(s Spec, base string) error {
