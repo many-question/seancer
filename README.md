@@ -8,6 +8,8 @@ A decentralized, agent-friendly EDA compute task dispatch and observation system
 
 ## Quick Start
 
+Prebuilt binaries, desktop bundles, VS Code `.vsix` packages, and deployment bundles are published on [GitHub Releases](https://github.com/many-question/seancer/releases) under separate `server/v*` and `client/v*` tags (see [docs/releasing.md](docs/releasing.md)). You can also build from source:
+
 ### 1. Build the Server, Client, and Ops Binaries
 
 ```bash
@@ -60,6 +62,7 @@ seancer mcp
 | [docs/client.md](docs/client.md) | Client specification: multi-node discovery, routing, netlist packing, retries, CLI, and MCP |
 | [docs/server.md](docs/server.md) | Server architecture: modules, SQLite WAL transactions, storage pinning, scheduling, and isolation |
 | [docs/ops.md](docs/ops.md) | Fleet operations specification: `seancer-ops` inventory (`fleet.toml`), agentless SSH inspection, rolling deploys, and embedded GUI |
+| [docs/releasing.md](docs/releasing.md) | Dual-track GitHub Release workflow (`server/v*` and `client/v*`), artifact matrix, dry-runs, and checksum verification |
 | [deploy/](deploy/) | Production deployment templates: `server.example.toml`, `seancerd.service`, `nginx.example.conf`, `fleet.example.toml` |
 | [adapters/sim.spectre/](adapters/sim.spectre/README.md) | Spectre 26.1 circuit simulation adapter (data-driven server-side PDK model assembly, live logs, and waveform archive downloads) |
 | [adapters/layout.calibre-drc/](adapters/layout.calibre-drc/README.md) | Calibre 2025.2 DRC adapter (static site rule catalog, window clipping, violation summary, and RDB download) |

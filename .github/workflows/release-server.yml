@@ -1,0 +1,270 @@
+name: Release Server
+
+on:
+  push:
+    tags:
+      - "server/v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Dry-run version without leading v (e.g. 0.2.0-dryrun). Builds and verifies all server artifacts without publishing a GitHub Release."
+        required: true
+        default: "0.0.0-dryrun"
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          FULL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ ! "$REF_NAME" =~ ^server/v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+              echo "::error::Invalid server tag '$REF_NAME'. Expected server/vX.Y.Z or server/vX.Y.Z-prerelease."
+              exit 1
+            fi
+            TAG="$REF_NAME"
+            VERSION="${BASH_REMATCH[1]}"
+            DRY_RUN="false"
+          else
+            if [[ ! "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid dry-run version '$INPUT_VERSION'. Expected X.Y.Z or X.Y.Z-prerelease."
+              exit 1
+            fi
+            TAG="server/v${INPUT_VERSION}"
+            VERSION="$INPUT_VERSION"
+            DRY_RUN="true"
+          fi
+          PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          COMMIT="${FULL_SHA:0:12}"
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "commit=$COMMIT"
+            echo "prerelease=$PRERELEASE"
+            echo "dry_run=$DRY_RUN"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting and vet
+        run: |
+          set -euo pipefail
+          files="$(gofmt -l .)"
+          if [[ -n "$files" ]]; then
+            echo "Unformatted Go files:"
+            echo "$files"
+            exit 1
+          fi
+          GOOS=linux GOARCH=amd64 go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+
+      - name: Enable unprivileged user namespaces on Ubuntu 24.04+
+        run: |
+          if sudo test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Run server, ops, and adapter tests
+        run: |
+          go test -count=1 \
+            ./cmd/seancerd \
+            ./cmd/seancer-ops \
+            ./internal/server/... \
+            ./internal/ops/... \
+            ./internal/proto/... \
+            ./internal/configutil/... \
+            ./internal/idgen/... \
+            ./internal/loopback/... \
+            ./internal/sqliteutil/... \
+            ./adapters/... \
+            ./tests/conformance/...
+
+  build:
+    needs: validate
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build seancerd binaries (Linux amd64 / arm64)
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          LDFLAGS="-s -w -X main.version=${RELEASE_VERSION} -X main.commit=${RELEASE_COMMIT}"
+
+          for arch in amd64 arm64; do
+            name="seancerd-v${RELEASE_VERSION}-linux-${arch}"
+            dir="stage/${name}"
+            mkdir -p "$dir"
+            GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "${dir}/seancerd" ./cmd/seancerd
+            chmod 0755 "${dir}/seancerd"
+            cp LICENSE README.md "$dir/"
+            if [[ "$arch" == "amd64" ]]; then
+              "${dir}/seancerd" --version
+            fi
+            tar -C stage -czf "dist/${name}.tar.gz" "$name"
+          done
+
+      - name: Build seancer-ops binaries (Linux / macOS / Windows)
+        run: |
+          set -euo pipefail
+          LDFLAGS="-s -w -X main.version=${RELEASE_VERSION} -X main.commit=${RELEASE_COMMIT}"
+
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            ext=""
+            if [[ "$goos" == "windows" ]]; then
+              ext=".exe"
+            fi
+            name="seancer-ops-v${RELEASE_VERSION}-${goos}-${goarch}"
+            dir="stage/${name}"
+            mkdir -p "$dir"
+            GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$LDFLAGS" -o "${dir}/seancer-ops${ext}" ./cmd/seancer-ops
+            chmod 0755 "${dir}/seancer-ops${ext}"
+            cp LICENSE docs/ops.md "$dir/"
+            if [[ "$goos" == "linux" && "$goarch" == "amd64" ]]; then
+              "${dir}/seancer-ops" --version
+            fi
+            if [[ "$goos" == "windows" ]]; then
+              (cd stage && zip -qr "../dist/${name}.zip" "$name")
+            else
+              tar -C stage -czf "dist/${name}.tar.gz" "$name"
+            fi
+          done
+
+      - name: Package server deployment bundle (deploy, adapters, and deploy skill)
+        run: |
+          set -euo pipefail
+          name="seancer-server-bundle-v${RELEASE_VERSION}"
+          dir="stage/${name}"
+          mkdir -p "$dir"
+          cp LICENSE "$dir/"
+          cp -r deploy "$dir/deploy"
+          mkdir -p "$dir/adapters"
+          for adapter in sim.spectre layout.calibre-drc layout.calibre-lvs layout.calibre-pex; do
+            mkdir -p "$dir/adapters/${adapter}"
+            cp "adapters/${adapter}/manifest.json" \
+               "adapters/${adapter}/run.py" \
+               "adapters/${adapter}/pdks.example.json" \
+               "adapters/${adapter}/README.md" \
+               "$dir/adapters/${adapter}/"
+            chmod 0755 "$dir/adapters/${adapter}/run.py"
+          done
+          mkdir -p "$dir/adapters/examples/sim.spectre"
+          cp adapters/examples/sim.spectre/manifest.json \
+             adapters/examples/sim.spectre/run.py \
+             "$dir/adapters/examples/sim.spectre/"
+          chmod 0755 "$dir/adapters/examples/sim.spectre/run.py"
+          mkdir -p "$dir/skills"
+          cp -r skills/seancer-deploy "$dir/skills/seancer-deploy"
+          tar -C stage -czf "dist/${name}.tar.gz" "$name"
+
+      - name: List built server artifacts
+        run: ls -lh dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-release-artifacts
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && needs.validate.outputs.dry_run == 'false'
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+      RELEASE_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-release-artifacts
+          path: dist
+
+      - name: Generate and verify SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C sha256sum $(ls -1 | LC_ALL=C sort) > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        run: |
+          set -euo pipefail
+          PREV_TAG="$(git describe --tags --abbrev=0 --match 'server/v*' "${RELEASE_TAG}^" 2>/dev/null || true)"
+          cat > release-notes.md <<EOF
+          ## Seancer Server v${RELEASE_VERSION}
+
+          Commit: \`${RELEASE_COMMIT}\`
+
+          ### Artifacts
+
+          - **Server daemon (\`seancerd\`)**: \`seancerd-v${RELEASE_VERSION}-linux-{amd64,arm64}.tar.gz\`
+          - **Fleet operations tool (\`seancer-ops\`)**: \`seancer-ops-v${RELEASE_VERSION}-{linux-amd64,linux-arm64,darwin-arm64,darwin-amd64}.tar.gz\`, \`seancer-ops-v${RELEASE_VERSION}-windows-amd64.zip\`
+          - **Deployment bundle (templates, Spectre/Calibre adapters & \`seancer-deploy\` skill)**: \`seancer-server-bundle-v${RELEASE_VERSION}.tar.gz\`
+          - **Checksums**: \`SHA256SUMS.txt\`
+
+          ### Verify Checksums
+
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt --ignore-missing
+          \`\`\`
+          EOF
+
+          ARGS=(
+            release create "$RELEASE_TAG"
+            --verify-tag
+            --title "Seancer Server v${RELEASE_VERSION}"
+            --notes "$(cat release-notes.md)"
+            --generate-notes
+          )
+          if [[ -n "$PREV_TAG" ]]; then
+            ARGS+=(--notes-start-tag "$PREV_TAG")
+          fi
+          if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
+            ARGS+=(--prerelease)
+          fi
+          gh "${ARGS[@]}" dist/*

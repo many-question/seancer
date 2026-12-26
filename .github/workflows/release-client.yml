@@ -1,0 +1,372 @@
+name: Release Client
+
+on:
+  push:
+    tags:
+      - "client/v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Dry-run version without leading v (e.g. 0.2.0-dryrun). Builds and verifies all client artifacts without publishing a GitHub Release."
+        required: true
+        default: "0.0.0-dryrun"
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          FULL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ ! "$REF_NAME" =~ ^client/v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+              echo "::error::Invalid client tag '$REF_NAME'. Expected client/vX.Y.Z or client/vX.Y.Z-prerelease."
+              exit 1
+            fi
+            TAG="$REF_NAME"
+            VERSION="${BASH_REMATCH[1]}"
+            DRY_RUN="false"
+          else
+            if [[ ! "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid dry-run version '$INPUT_VERSION'. Expected X.Y.Z or X.Y.Z-prerelease."
+              exit 1
+            fi
+            TAG="client/v${INPUT_VERSION}"
+            VERSION="$INPUT_VERSION"
+            DRY_RUN="true"
+          fi
+          PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          COMMIT="${FULL_SHA:0:12}"
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "commit=$COMMIT"
+            echo "prerelease=$PRERELEASE"
+            echo "dry_run=$DRY_RUN"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting and vet
+        run: |
+          set -euo pipefail
+          files="$(gofmt -l .)"
+          if [[ -n "$files" ]]; then
+            echo "Unformatted Go files:"
+            echo "$files"
+            exit 1
+          fi
+          GOOS=linux GOARCH=amd64 go vet ./cmd/seancer ./internal/client/...
+          GOOS=windows GOARCH=amd64 go vet ./cmd/seancer ./internal/client/...
+
+      - name: Run client Go and VS Code tests
+        run: |
+          go test -count=1 \
+            ./internal/client/... \
+            ./internal/configutil/... \
+            ./internal/idgen/... \
+            ./internal/loopback/... \
+            ./internal/proto/... \
+            ./internal/sqliteutil/...
+          node --test apps/vscode/test/*.test.mjs
+
+  build-cli:
+    needs: validate
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build seancer CLI binaries (Windows / Linux / macOS)
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          LDFLAGS="-s -w -X main.version=${RELEASE_VERSION} -X main.commit=${RELEASE_COMMIT}"
+
+          for target in windows/amd64 linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            ext=""
+            if [[ "$goos" == "windows" ]]; then
+              ext=".exe"
+            fi
+            name="seancer-v${RELEASE_VERSION}-${goos}-${goarch}"
+            dir="stage/${name}"
+            mkdir -p "$dir"
+            GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$LDFLAGS" -o "${dir}/seancer${ext}" ./cmd/seancer
+            chmod 0755 "${dir}/seancer${ext}"
+            cp LICENSE README.md "$dir/"
+            if [[ "$goos" == "linux" && "$goarch" == "amd64" ]]; then
+              "${dir}/seancer" --version
+            fi
+            if [[ "$goos" == "windows" ]]; then
+              (cd stage && zip -qr "../dist/${name}.zip" "$name")
+            else
+              tar -C stage -czf "dist/${name}.tar.gz" "$name"
+            fi
+          done
+
+      - name: Package seancer-client AI agent skill
+        run: |
+          set -euo pipefail
+          name="seancer-client-skill-v${RELEASE_VERSION}"
+          dir="stage/${name}"
+          mkdir -p "$dir"
+          cp LICENSE "$dir/"
+          cp -r skills/seancer-client "$dir/seancer-client"
+          tar -C stage -czf "dist/${name}.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-cli-artifacts
+          path: dist/*
+          if-no-files-found: error
+
+  build-desktop:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-amd64
+            os: windows-latest
+            goos: windows
+            goarch: amd64
+            rust_target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            archive: zip
+            run_tests: true
+          - label: linux-amd64
+            os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            rust_target: x86_64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+            run_tests: true
+          - label: darwin-arm64
+            os: macos-latest
+            goos: darwin
+            goarch: arm64
+            rust_target: aarch64-apple-darwin
+            ext: ""
+            archive: tar.gz
+            run_tests: true
+          - label: darwin-amd64
+            os: macos-latest
+            goos: darwin
+            goarch: amd64
+            rust_target: x86_64-apple-darwin
+            ext: ""
+            archive: tar.gz
+            run_tests: false
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux Tauri v2 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            pkg-config
+
+      - name: Ensure Rust target is installed
+        run: rustup target add "${{ matrix.rust_target }}"
+
+      - name: Inject release version into Tauri config
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = "apps/desktop/tauri.conf.json";
+            const cfg = JSON.parse(fs.readFileSync(path, "utf8"));
+            cfg.version = process.env.RELEASE_VERSION;
+            fs.writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
+          '
+
+      - name: Run desktop unit and handshake tests
+        if: matrix.run_tests == true
+        working-directory: apps/desktop
+        run: cargo test --locked
+
+      - name: Build desktop shell and matching CLI binary
+        run: |
+          set -euo pipefail
+          (
+            cd apps/desktop
+            cargo build --release --locked --target "${{ matrix.rust_target }}"
+          )
+          name="seancer-desktop-v${RELEASE_VERSION}-${{ matrix.label }}"
+          stage_dir="stage/${name}"
+          mkdir -p "$stage_dir" dist
+          cp "apps/desktop/target/${{ matrix.rust_target }}/release/seancer-desktop${{ matrix.ext }}" "$stage_dir/"
+          LDFLAGS="-s -w -X main.version=${RELEASE_VERSION} -X main.commit=${RELEASE_COMMIT}"
+          GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
+            go build -trimpath -ldflags "$LDFLAGS" -o "${stage_dir}/seancer${{ matrix.ext }}" ./cmd/seancer
+          cp apps/desktop/README.md "$stage_dir/README.md"
+          cp LICENSE "$stage_dir/LICENSE"
+
+          if [[ "${{ matrix.archive }}" == "zip" ]]; then
+            powershell -NoProfile -Command "Compress-Archive -Path '${stage_dir}' -DestinationPath 'dist/${name}.zip' -Force"
+          else
+            chmod 0755 "${stage_dir}/seancer-desktop" "${stage_dir}/seancer"
+            tar -C stage -czf "dist/${name}.tar.gz" "$name"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-desktop-${{ matrix.label }}
+          path: dist/*
+          if-no-files-found: error
+
+  build-vscode:
+    needs: validate
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package VS Code sidebar extension (.vsix)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          node -e '
+            const fs = require("fs");
+            const path = "apps/vscode/package.json";
+            const pkg = JSON.parse(fs.readFileSync(path, "utf8"));
+            // VS Code extension manifests accept numeric X.Y.Z only; prereleases use --pre-release.
+            pkg.version = process.env.RELEASE_VERSION.split("-")[0];
+            fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
+          '
+          VSCE_ARGS=(package --no-dependencies -o "../../dist/seancer-sidebar-v${RELEASE_VERSION}.vsix")
+          if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
+            VSCE_ARGS+=(--pre-release)
+          fi
+          (
+            cd apps/vscode
+            npx --yes @vscode/vsce "${VSCE_ARGS[@]}"
+          )
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-vscode-artifact
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && needs.validate.outputs.dry_run == 'false'
+    needs: [validate, build-cli, build-desktop, build-vscode]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+      RELEASE_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C sha256sum $(ls -1 | LC_ALL=C sort) > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        run: |
+          set -euo pipefail
+          PREV_TAG="$(git describe --tags --abbrev=0 --match 'client/v*' "${RELEASE_TAG}^" 2>/dev/null || true)"
+          cat > release-notes.md <<EOF
+          ## Seancer Client v${RELEASE_VERSION}
+
+          Commit: \`${RELEASE_COMMIT}\`
+
+          ### Artifacts
+
+          - **CLI (\`seancer\`)**: \`seancer-v${RELEASE_VERSION}-windows-amd64.zip\`, \`seancer-v${RELEASE_VERSION}-{linux-amd64,linux-arm64,darwin-arm64,darwin-amd64}.tar.gz\`
+          - **Desktop App (\`seancer-desktop\` + bundled \`seancer\` CLI)**: \`seancer-desktop-v${RELEASE_VERSION}-windows-amd64.zip\`, \`seancer-desktop-v${RELEASE_VERSION}-{linux-amd64,darwin-arm64,darwin-amd64}.tar.gz\`
+          - **VS Code Sidebar Extension**: \`seancer-sidebar-v${RELEASE_VERSION}.vsix\`
+          - **AI Agent Skill (\`seancer-client\`)**: \`seancer-client-skill-v${RELEASE_VERSION}.tar.gz\`
+          - **Checksums**: \`SHA256SUMS.txt\`
+
+          ### Verify Checksums
+
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt --ignore-missing
+          \`\`\`
+          EOF
+
+          ARGS=(
+            release create "$RELEASE_TAG"
+            --verify-tag
+            --title "Seancer Client v${RELEASE_VERSION}"
+            --notes "$(cat release-notes.md)"
+            --generate-notes
+          )
+          if [[ -n "$PREV_TAG" ]]; then
+            ARGS+=(--notes-start-tag "$PREV_TAG")
+          fi
+          if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
+            ARGS+=(--prerelease)
+          fi
+          gh "${ARGS[@]}" dist/*

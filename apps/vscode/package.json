@@ -3,6 +3,11 @@
   "displayName": "Seancer",
   "description": "Monitor Seancer tasks and manage server connections in the sidebar.",
   "publisher": "many-question",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/many-question/seancer.git"
+  },
   "version": "0.1.0",
   "engines": { "vscode": "^1.90.0" },
   "extensionKind": ["workspace"],

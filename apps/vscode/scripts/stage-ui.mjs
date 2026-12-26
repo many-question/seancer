@@ -6,3 +6,4 @@ await rm(target, {recursive:true, force:true})
 for (const file of ['index.html','app.js','app.css','shell.js','shells']) {
   await cp(new URL(file, source), new URL(file, target), {recursive:true})
 }
+await cp(new URL('../../../LICENSE', import.meta.url), new URL('../LICENSE', import.meta.url), {force:true})
