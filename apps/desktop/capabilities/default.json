@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Seancer main window",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

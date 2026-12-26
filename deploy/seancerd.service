@@ -1,0 +1,21 @@
+[Unit]
+Description=Seancer task server
+After=network.target
+
+[Service]
+User=seancer
+Group=seancer
+StateDirectory=seancer
+StateDirectoryMode=0700
+UMask=0077
+# On EL9 and similar systems, use a system unit with Delegate=yes in production
+# for cpu, memory and pids. systemd-run --user may omit cpu by default.
+Delegate=yes
+TasksMax=infinity
+ExecStart=/usr/local/bin/seancerd serve --config /etc/seancer/server.toml
+Restart=on-failure
+# Restrict egress for task subgroups to the internal API via host firewall policy.
+# Environment=SPECTRE_BIN=/usr/bin/spectre
+
+[Install]
+WantedBy=multi-user.target

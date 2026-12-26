@@ -1,0 +1,17 @@
+{
+  "example28": {
+    "root": "/srv/seancer-pdks/example28/calibre",
+    "redact_prefixes": ["/home/"],
+    "drc": {
+      "default_rule": "cell",
+      "rules": {"cell": {"file": "drc/drc_rule_cell"}, "chip": {"file": "drc/drc_rule_chip"}}
+    },
+    "lvs": {"default_rule": "1p9m", "rules": {"1p9m": {"file": "lvs/calibre.lvs", "source_added": "lvs/source.added"}}},
+    "pex": {
+      "default_rule": "typical",
+      "rules": {
+        "typical": {"file": "rcx/calibre.rcx", "source_added": "rcx/source.added", "xcell": "rcx/xcell"}
+      }
+    }
+  }
+}

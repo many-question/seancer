@@ -1,0 +1,431 @@
+package scheduler
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/many-question/seancer/internal/idgen"
+	"github.com/many-question/seancer/internal/proto"
+	"github.com/many-question/seancer/internal/server/backend"
+	"github.com/many-question/seancer/internal/server/kinds"
+	"github.com/many-question/seancer/internal/server/storage"
+	"github.com/many-question/seancer/internal/server/store"
+)
+
+const readySQL = `is_deleted=0 AND state='queued' AND unsatisfied_deps=0 AND dispatch_state='none'`
+
+func (a *Admission) Start(b backend.Backend) {
+	a.backend = b
+	a.wake = make(chan struct{}, 1)
+	a.stop = make(chan struct{})
+
+	if a.SampleInterval <= 0 {
+		a.SampleInterval = 500 * time.Millisecond
+	}
+	a.work.Go(a.schedule)
+	a.work.Go(a.patrol)
+	a.signal()
+}
+func (a *Admission) Close() {
+	close(a.stop)
+	a.work.Wait()
+}
+func (a *Admission) signal() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+func (a *Admission) changed(uid string) { a.changes.Notify(uid); a.signal() }
+func (a *Admission) free(id string) {
+	if slot, ok := a.slots.LoadAndDelete(id); ok {
+		slot.(*Reservation).Release()
+		a.signal()
+	}
+}
+
+func (a *Admission) schedule() {
+	var last string
+	for {
+		select {
+		case <-a.stop:
+			return
+		case <-a.wake:
+		}
+		for {
+			select {
+			case <-a.stop:
+				return
+			default:
+			}
+			uid, id, err := a.next(last)
+			if err != nil {
+				log.Printf("ready queue: %v", err)
+				break
+			}
+			if id == "" {
+				break
+			}
+			last = uid
+			a.dispatch(uid, id)
+		}
+	}
+}
+
+// Consider only each user's FIFO head. Start after the last served user,
+// wrapping once and skipping users whose head does not fit.
+func (a *Admission) next(last string) (string, string, error) {
+	rows, err := a.db.ReadDB().Query(`SELECT user_id,task_id,cpu,memory_mb FROM tasks WHERE task_seq IN
+ (SELECT min(task_seq) FROM tasks WHERE `+readySQL+` GROUP BY user_id)
+ AND NOT EXISTS (SELECT 1 FROM pending_fs_ops p WHERE p.user_id=tasks.user_id)
+ ORDER BY user_id<=?,user_id`, last)
+	if err != nil {
+		return "", "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid, id string
+		var r proto.Resources
+		if err = rows.Scan(&uid, &id, &r.CPU, &r.MemoryMB); err != nil {
+			return "", "", err
+		}
+		if slot := a.Ledger.Reserve(uid, proto.Batch, r); slot != nil {
+			a.slots.Store(id, slot)
+			return uid, id, nil
+		}
+	}
+	return "", "", rows.Err()
+}
+func (a *Admission) dispatch(uid, id string) {
+	ctx := context.Background()
+	unlock := a.tasks.lock(requestKey{uid, id})
+	d, err := idgen.Dispatch()
+	if err == nil {
+		err = a.db.WriteTx(ctx, func(tx *sql.Tx) error {
+			return tx.QueryRow("UPDATE tasks SET dispatch_state='dispatching',dispatch_id=? WHERE task_id=? AND "+readySQL+" RETURNING task_id", d, id).Scan(&id)
+		})
+	}
+	if err != nil {
+		unlock()
+		a.free(id)
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("claim %s: %v", id, err)
+		}
+		return
+	}
+	t, err := a.read(ctx, uid, id)
+	if err != nil {
+		unlock()
+		a.free(id)
+		log.Printf("load %s: %v", id, err)
+		return
+	}
+	a.launch(ctx, uid, t, unlock)
+}
+
+func (a *Admission) handle(ctx context.Context, uid, id string) (backend.Handle, error) {
+	h := backend.Handle{TaskID: id}
+	err := a.db.ReadDB().QueryRowContext(ctx, `SELECT coalesce(dispatch_id,''),coalesce(backend_ref,'') FROM tasks WHERE task_id=? AND dispatch_state!='none'`, id).Scan(&h.DispatchID, &h.Ref)
+	h.RunFile = filepath.Join(a.files.UserRoot(uid), "_internal/runs", h.DispatchID+".json")
+	return h, err
+}
+
+// The task gate is held from claim (or immediate admission) through release.
+func (a *Admission) launch(ctx context.Context, uid string, t proto.Task, unlock func()) {
+	defer unlock()
+	h, err := a.handle(ctx, uid, t.ID)
+	dir := filepath.Join(a.files.UserRoot(uid), "home", t.Dir)
+	var inputs map[string]string
+	var drop func()
+	if err == nil {
+		inputs, drop, err = a.cache.Inputs(ctx, uid, t)
+	}
+	if err == nil {
+		err = kinds.PrepareWorkspace(dir, t)
+	}
+	m, ok := a.registry.Lookup(t.Kind)
+	if err == nil && (!ok || m.GrantTaskToken && a.c.Server.InternalURL == "") {
+		err = errors.New("unavailable kind or missing internal_url")
+	}
+	var token string
+	if m.GrantTaskToken {
+		var raw [32]byte
+		rand.Read(raw[:])
+		token = "stk_" + hex.EncodeToString(raw[:])
+	}
+	entries := map[string]string{}
+	for key, ref := range t.Inputs {
+		if ref.Entry != nil {
+			entries[key] = *ref.Entry
+		}
+	}
+	var run backend.Run
+	if err == nil {
+		env := m.EnvList()
+		// Pinned inputs lose their filenames, and SEANCER_INPUTS points at
+		// the selected archive entry. Preserve both hints for external tools.
+		if m.AdapterDir != "" && len(t.Inputs) != 0 {
+			refs, _ := json.Marshal(t.Inputs)
+			env = append(env, "SEANCER_INPUT_REFS="+string(refs))
+		}
+		run, err = a.backend.Start(backend.Spec{
+			Kind: t.Kind, Mode: t.Mode, Sandbox: m.RequiresSandbox, Exec: m.Exec, Env: env, AdapterDir: m.AdapterDir,
+			Token: token, URL: a.c.Server.InternalURL, TaskID: t.ID, DispatchID: h.DispatchID,
+			Dir: dir, RunFile: h.RunFile, Resources: t.Resources, Inputs: inputs, Entries: entries,
+		})
+	}
+	if err == nil {
+		err = a.markRunning(ctx, uid, &t, run.Handle, token)
+		if err != nil {
+			run.Release(false)
+			<-run.Done
+			a.backend.Cleanup(run.Handle)
+		} else {
+			a.changes.Notify(uid)
+			if err = run.Release(true); err == nil {
+				a.work.Go(func() { defer drop(); a.monitor(uid, t, dir, run) })
+				return
+			}
+			<-run.Done
+			a.backend.Cleanup(run.Handle)
+		}
+	}
+	if drop != nil {
+		drop()
+	}
+	result := failure(proto.SystemError, "workspace or process startup failed")
+	if errors.Is(err, storage.InvalidInput) {
+		result = failure(proto.InvalidInput, "missing input or invalid archive")
+	} else {
+		log.Printf("start %s: %v", t.ID, err)
+	}
+	if err = a.finish(ctx, uid, t, terminal{result: result}); err != nil {
+		log.Printf("start settlement %s: %v", t.ID, err)
+		a.Calls.Notify(t.ID)
+	}
+	a.free(t.ID)
+}
+
+func (a *Admission) markRunning(ctx context.Context, uid string, t *proto.Task, h backend.Handle, token string) error {
+	return a.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		if t.State == proto.Queued {
+			now := store.Now()
+			stamp := store.Stamp(now)
+			t.StartedAt = &now
+			if _, err := tx.Exec(`UPDATE tasks SET state='running',version=version+1,started_at=?,last_resumed_at=?,acc_queued_s=? WHERE task_id=?`, stamp, stamp, max(0, now.Sub(t.CreatedAt).Seconds()), t.ID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO compute_ledger(task_id,user_id,seg_start_at,seg_end_at,run_s,compute_per_min,cost) VALUES(?,?,?,?,0,?,0)`, t.ID, uid, stamp, stamp, t.Quote.Price.ComputePerMin); err != nil {
+				return err
+			}
+			if err := stateEvent(tx, uid, t.ID, stamp, proto.Queued, proto.Running); err != nil {
+				return err
+			}
+		}
+		if token != "" {
+			if err := store.IssueToken(tx, uid, t.ID, token); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(`UPDATE tasks SET dispatch_state='dispatched',backend_ref=?,log=?,message=? WHERE task_id=?`, h.Ref, t.Dir+t.Kind+".log", t.Kind+" started", t.ID)
+		return err
+	})
+}
+
+func (a *Admission) progress(t proto.Task, dir string, h backend.Handle) bool {
+	u := a.backend.SampleUsage(h)
+	msg := t.Kind + " started"
+	if f, err := kinds.OpenLog(filepath.Join(dir, t.Kind+".log")); err == nil {
+		var data [256]byte
+		if info, err := f.Stat(); err == nil {
+			n, _ := f.ReadAt(data[:], max(0, info.Size()-256))
+			if line := strings.TrimSpace(string(data[:n])); line != "" {
+				msg = line[strings.LastIndexByte(line, '\n')+1:]
+			}
+		}
+		f.Close()
+	}
+	msg = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, msg)
+	err := a.db.WriteTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE tasks SET message=?,cpu_s=?,peak_memory_mb=? WHERE task_id=? AND state='running'", msg, u.CPUSeconds, u.PeakMB, t.ID)
+		return err
+	})
+	if err != nil {
+		log.Printf("progress %s: %v", t.ID, err)
+	}
+	return u.OOM || u.PeakMB > t.Resources.MemoryMB
+}
+
+func (a *Admission) monitor(uid string, t proto.Task, dir string, run backend.Run) {
+	ctx := context.Background()
+	timer := time.NewTimer(time.Duration(t.Resources.MaxRuntimeS)*time.Second - time.Since(*t.StartedAt))
+	defer timer.Stop()
+	tick := time.NewTicker(a.SampleInterval)
+	defer tick.Stop()
+	var exit backend.Exit
+	var timeout, shutdown, over bool
+watch:
+	for {
+		select {
+		case exit = <-run.Done:
+			break watch
+		case <-a.stop:
+			shutdown = true
+			break watch
+		case <-timer.C:
+			timeout = true
+			break watch
+		case <-tick.C:
+			if a.progress(t, dir, run.Handle) {
+				over = true
+				break watch
+			}
+		}
+	}
+	stoppedAt := store.Now()
+	key := requestKey{uid, t.ID}
+	if timeout || shutdown || over {
+		unlock := a.tasks.lock(key)
+		stop := a.backend.Cancel(run.Handle, backend.Unconditional)
+		unlock()
+		if stop.Outcome == backend.Uncertain {
+			log.Printf("cannot confirm stop %s", t.ID)
+		}
+		exit = <-run.Done
+		stoppedAt = store.Now()
+	}
+	end := terminal{result: exit.Result, stop: backend.Stop{Usage: exit.Usage}, stoppedAt: stoppedAt}
+	switch {
+	case shutdown:
+		end.canceled = true
+	case over || exit.Usage.OOM || exit.Usage.PeakMB > t.Resources.MemoryMB:
+		end.result = failure(proto.LimitExceeded, "memory limit exceeded")
+	case timeout && t.Mode == proto.Service:
+		end.result = proto.Result{Verdict: proto.None}
+		end.message = "已到达运行时间上限"
+	case timeout:
+		end.result = failure(proto.LimitExceeded, "runtime limit exceeded")
+	case exit.Err != nil:
+		end.result = failure(proto.SystemError, t.Kind+" worker failed")
+	}
+	// Retry only settlement. A concurrent cancellation may already have committed.
+	a.pending.Store(t.ID, end)
+	defer a.pending.Delete(t.ID)
+	for delay := 50 * time.Millisecond; ; delay = min(2*delay, time.Second) {
+		unlock := a.tasks.lock(key)
+		current, err := a.read(ctx, uid, t.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		} else if err == nil && current.State == proto.Running {
+			err = a.finish(ctx, uid, t, end)
+		}
+		unlock()
+		if err == nil {
+			break
+		}
+		log.Printf("finish %s: %v", t.ID, err)
+		select {
+		case <-a.stop:
+			return
+		case <-time.After(delay):
+		}
+	}
+	if err := a.backend.Cleanup(run.Handle); err != nil {
+		log.Printf("cleanup %s: %v", t.ID, err)
+	}
+}
+
+type Mismatch struct {
+	Task proto.Task
+	Want int64
+}
+
+func (m *Mismatch) Error() string {
+	return fmt.Sprintf("current version %d differs from if_version=%d", m.Task.Version, m.Want)
+}
+
+func (a *Admission) cancelChild(uid, id string) {
+	if _, err := a.Change(context.Background(), uid, id, 0, false); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("cancel child %s: %v", id, err)
+	}
+}
+
+func (a *Admission) Change(ctx context.Context, uid, id string, version int64, del bool) (proto.Task, error) {
+	defer a.tasks.lock(requestKey{uid, id})()
+	t, err := a.read(ctx, uid, id)
+	if err != nil {
+		return t, err
+	}
+	if version != 0 && version != t.Version {
+		return t, &Mismatch{t, version}
+	}
+	active := t.State == proto.Queued || t.State == proto.Running
+	if del {
+		if active {
+			return t, storage.Active
+		}
+		err = a.files.DeleteTask(ctx, uid, t.Dir)
+		if err == nil {
+			a.changes.Notify(uid)
+		}
+		return t, err
+	}
+	if !active {
+		return t, nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	end, err := a.stopTask(ctx, uid, t, version)
+	if err != nil {
+		return t, err
+	}
+	if err = a.finish(ctx, uid, t, end); err != nil {
+		latest, e := a.read(ctx, uid, id)
+		if e == nil && latest.Version != t.Version {
+			if version != 0 {
+				return latest, &Mismatch{latest, version}
+			}
+			return latest, nil
+		}
+		return t, err
+	}
+	return a.read(ctx, uid, id)
+}
+
+func (a *Admission) stopTask(ctx context.Context, uid string, t proto.Task, version int64) (terminal, error) {
+	if v, ok := a.pending.Load(t.ID); ok {
+		end := v.(terminal)
+		end.expectedVersion = version
+		return end, nil
+	}
+	h, err := a.handle(ctx, uid, t.ID)
+	end := terminal{canceled: true, expectedVersion: version}
+	if err == nil && a.backend != nil {
+		cond := backend.Unconditional
+		if t.StartedAt == nil && version != 0 {
+			cond = backend.OnlyIfUnstarted
+		}
+		end.stop = a.backend.Cancel(h, cond)
+		end.stoppedAt = store.Now()
+		if end.stop.Outcome != backend.StoppedAfterStart && end.stop.Outcome != backend.WithdrawnUnstarted {
+			return end, errors.New("backend could not confirm withdrawal")
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) || t.State == proto.Running {
+		return end, errors.New("missing backend handle")
+	}
+	return end, nil
+}

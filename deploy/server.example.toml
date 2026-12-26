@@ -1,0 +1,36 @@
+[server]
+listen = "127.0.0.1:8080"
+internal_url = "http://127.0.0.1:8080"
+data_root = "/var/lib/seancer"
+
+[backend]
+type = "local"
+isolation = "cgroup_bwrap"
+total_cpu = 4
+total_memory_mb = 8192
+pids_max = 256
+# cgroup_root = "/sys/fs/cgroup/seancer"  # Optional pre-delegated subtree
+# bwrap_path = "/usr/bin/bwrap"           # Otherwise use native namespaces
+
+[kinds]
+enable_builtin_echo = true
+enable_builtin_py_run = true
+manifest_dirs = []
+# To enable the Spectre example, install it under /etc/seancer/kinds.d,
+# set manifest_dirs accordingly and declare the following tool contract.
+# [[resources]]
+# type = "tool"
+# name = "spectre"
+# version = "1"
+
+# Entry node (one hop, using the downstream shared key):
+# [[relays]]
+# name = "worker"
+# url = "https://worker.example.org"
+# gateway_key_env = "SEANCER_WORKER_KEY"
+
+# Downstream node:
+# [gateway]
+# enabled = true
+# key_env = "SEANCER_WORKER_KEY"
+# auto_create_user = true

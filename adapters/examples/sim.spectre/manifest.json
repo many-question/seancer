@@ -1,0 +1,18 @@
+{
+  "kind": "sim.spectre",
+  "version": "1",
+  "title": "Run a Spectre netlist",
+  "description": "Supply a self-contained netlist as the netlist input. The administrator sets SPECTRE_BIN to the executable visible to the worker. Standard output and diagnostics are saved in sim.spectre.log.",
+  "modes": ["call", "batch"],
+  "requires_sandbox": false,
+  "grant_task_token": false,
+  "licenses": ["spectre"],
+  "required_resources": [{"type":"tool","name":"spectre","version":"1"}],
+  "default_resources": {"cpu":1,"memory_mb":1024,"max_runtime_s":60},
+  "required_inputs": ["netlist"],
+  "inputs": {"netlist":"Spectre input file"},
+  "outputs": {"log":"Captured simulator output"},
+  "params": {"type":"object","additionalProperties":false,"properties":{}},
+  "env": {"SPECTRE_BIN": "spectre"},
+  "exec": ["python3", "./run.py"]
+}

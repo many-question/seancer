@@ -1,0 +1,32 @@
+{
+  "example28": {
+    "root": "/srv/seancer-pdks/example28",
+    "include_dirs": ["models"],
+    "default_corner": "tt",
+    "corners": {
+      "tt": {
+        "includes": [{"file": "models/core.scs", "section": "tt"}, {"file": "models/common.scs"}],
+        "extra_lines": ["site_options options redefinedparams=ignore"]
+      },
+      "ss": {"includes": [{"file": "models/core.scs", "section": "ss"}]},
+      "ff": {"includes": [{"file": "models/core.scs", "section": "ff"}]}
+    }
+  },
+  "example180": {
+    "root": "/srv/seancer-pdks/example180",
+    "default_variant": "standard",
+    "variants": {
+      "standard": {
+        "default_corner": "tt",
+        "corners": {"tt": {"includes": [{"file": "standard.scs", "section": "tt"}]}}
+      },
+      "high": {
+        "default_corner": "ss",
+        "corners": {
+          "ss": {"includes": [{"file": "high.scs", "section": "ss"}]},
+          "ff": {"includes": [{"file": "high.scs", "section": "ff"}]}
+        }
+      }
+    }
+  }
+}

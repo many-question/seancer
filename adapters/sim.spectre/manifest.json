@@ -1,0 +1,48 @@
+{
+  "kind": "sim.spectre",
+  "version": "1",
+  "title": "Spectre 26.1 simulation",
+  "description": "Run a Spectre or SPICE netlist. Select models by logical names only. Fetch log and raw_archive as files.",
+  "modes": ["call", "batch"],
+  "requires_sandbox": false,
+  "grant_task_token": false,
+  "licenses": ["spectre"],
+  "required_resources": [{"type": "tool", "name": "spectre", "version": "26.1"}],
+  "default_resources": {"cpu": 2, "memory_mb": 4096, "max_runtime_s": 300},
+  "required_inputs": ["netlist"],
+  "inputs": {"netlist": "Netlist file, directory or supported archive with dependencies"},
+  "outputs": {"log": "Live simulator diagnostics", "raw_archive": "Waveform files in raw.tar.gz when requested and available"},
+  "env": {
+    "SPECTRE_BIN": "spectre",
+    "SPECTRE_PDKS_FILE": "/etc/seancer/spectre-pdks.json"
+  },
+  "exec": ["python3", "./run.py"],
+  "params": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "pdk": {"type": "string", "minLength": 1},
+      "variant": {"type": "string", "minLength": 1},
+      "corner": {"type": "string", "minLength": 1},
+      "temp": {"type": "number", "description": "Temperature in degrees Celsius"},
+      "engine": {"type": "string", "enum": ["classic", "aps", "spectrex"], "default": "classic"},
+      "preset": {"type": "string", "enum": ["cx", "ax", "mx", "lx", "vx"], "description": "Spectre X only, defaults to cx"},
+      "threads": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Classic accepts only 1. APS and Spectre X use +mt when supplied."},
+      "errpreset": {"type": "string", "enum": ["liberal", "moderate", "conservative"], "description": "Classic transient default or APS override. Use preset instead for Spectre X."},
+      "format": {"type": "string", "enum": ["psfxl", "psfascii", "psfbin", "nutbin", "nutascii", "sst2"], "default": "psfxl"},
+      "entry": {"type": "string", "minLength": 1, "description": "Relative path inside the netlist directory"},
+      "vars": {
+        "type": "object",
+        "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "additionalProperties": {"type": ["number", "string"]}
+      },
+      "save_raw": {"type": "boolean", "default": true}
+    },
+    "dependencies": {"variant": ["pdk"], "corner": ["pdk"]},
+    "allOf": [
+      {"if": {"required": ["preset"]}, "then": {"required": ["engine"], "properties": {"engine": {"const": "spectrex"}}}},
+      {"if": {"properties": {"engine": {"const": "classic"}}}, "then": {"properties": {"threads": {"const": 1}}}},
+      {"if": {"required": ["engine"], "properties": {"engine": {"const": "spectrex"}}}, "then": {"not": {"required": ["errpreset"]}}}
+    ]
+  }
+}

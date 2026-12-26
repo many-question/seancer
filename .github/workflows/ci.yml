@@ -1,0 +1,34 @@
+name: Go
+on: [push, pull_request]
+permissions:
+  contents: read
+env:
+  CGO_ENABLED: "0"
+  GOARCH: amd64
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Format
+        run: |
+          files="$(gofmt -l .)"
+          if [[ -n "$files" ]]; then echo "$files"; exit 1; fi
+      - run: go vet ./...
+      - run: GOOS=linux GOARCH=amd64 go vet ./...
+      - run: go test -count=1 ./...
+      - name: Build
+        run: |
+          mkdir -p bin
+          GOOS=windows go build -o bin/seancer.exe ./cmd/seancer
+          GOOS=linux go build -o bin/seancer-linux ./cmd/seancer
+          GOOS=linux go build -o bin/seancerd-linux ./cmd/seancerd

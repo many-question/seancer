@@ -1,0 +1,9 @@
+// include "missing"
+include \
+ "../models/first.sp" section=tt // leave this
+ahdl_include "cell model.va"
+simulator lang=spice
+* .include ignored
+.include ../models/next.cir
+.lib "../models/lib.spi" typical
+simulator lang=spectre

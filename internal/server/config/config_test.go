@@ -1,0 +1,56 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.toml")
+	for _, tc := range []struct {
+		extra string
+		valid bool
+	}{
+		{"[backend]\nisolation='cgroup_bwrap'\n[limits.service]\ncpu=7", true},
+		{"[backend]\nisolation='anything'", false}, {"[limits]\nstorage_bytes=0", false},
+		{"[limits.call]\nmemory_mb=-1", false}, {"[price]\nstorage_per_gb_min=nan", false},
+		{"[price]\ncpu_per_core_min=-1", false}, {"[kinds]\nenable_builtin_echo=false", false},
+		{"[limits]\nunknown=1", false},
+	} {
+		if err := os.WriteFile(path, []byte("[server]\nlisten='localhost:8888'\ndata_root='data'\n"+tc.extra), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if (err == nil) != tc.valid || tc.valid && c.Limits.Service.CPU != 7 {
+			t.Fatalf("%q: %v %+v", tc.extra, err, c)
+		}
+	}
+}
+
+func TestRelayConfig(t *testing.T) {
+	t.Setenv("GW_KEY", "internal-secret")
+	file := filepath.Join(t.TempDir(), "server.toml")
+	load := func(extra string) (Config, error) {
+		if e := os.WriteFile(file, []byte("[server]\nlisten='localhost:8080'\ndata_root='data'\n"+extra), 0600); e != nil {
+			t.Fatal(e)
+		}
+		return Load(file)
+	}
+	const valid = "[[relays]]\nname='ab'\nurl='https://example.org/'\ngateway_key_env='GW_KEY'\n"
+	c, err := load(valid + "[[relays]]\nname='cd'\nurl='http://other'\ndisabled=true\n[gateway]\nenabled=true\nkey_env='GW_KEY'")
+	if err != nil || c.Gateway.Key != "internal-secret" || c.Relays[0].GatewayKey != c.Gateway.Key || strings.Contains(fmt.Sprintf("%+v %#v", c, c), "internal-secret") {
+		t.Fatal("invalid keys or redaction", err)
+	}
+	i := c.Info("id", "a", 1)
+	if len(i.Relays) != 1 || i.Relays[0].Name != "ab" || i.Features[0] != "relays" {
+		t.Fatal(i)
+	}
+	for _, bad := range []string{valid + valid, valid + "gateway_key='bad'", strings.Replace(valid, "ab", "a", 1), strings.Replace(valid, "ab", "a/b", 1), strings.Replace(valid, "https://", "https://user@", 1), strings.Replace(valid, "GW_KEY", "MISSING_KEY_FOR_TEST", 1), "[gateway]\nenabled=true", "[gateway]\nenabled=true\nkey='x'\nkey_env='GW_KEY'"} {
+		if _, e := load(bad); e == nil {
+			t.Fatal("invalid relay accepted")
+		}
+	}
+}

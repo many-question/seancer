@@ -1,0 +1,44 @@
+[fleet]
+name = "example-cluster"
+entry = "entry"
+# Optional. Include each node exactly once.
+rolling_order = ["worker-a", "worker-b", "entry"]
+
+[[nodes]]
+name = "entry"
+role = "entry"
+ssh = "entry-host"
+systemd_scope = "user"
+service_name = "seancerd.service"
+seancerd_bin = "/var/lib/seancer/bin/seancerd"
+config_path = "/var/lib/seancer/etc/server.toml"
+env_file = "/var/lib/seancer/etc/seancerd.env"
+data_root = "/var/lib/seancer/data"
+adapter_dir = "/var/lib/seancer/kinds.d/sim.spectre"
+# Optional: read service logs from a file when journalctl --user is restricted.
+# log_file = "/var/lib/seancer/logs/seancerd.log"
+
+[[nodes]]
+name = "worker-a"
+role = "worker"
+ssh = "worker-a-host"
+sudo_ssh = "worker-a-admin"
+systemd_scope = "system"
+seancerd_bin = "/var/lib/seancer/bin/seancerd"
+config_path = "/var/lib/seancer/etc/server.toml"
+data_root = "/var/lib/seancer/data"
+adapter_dir = "/var/lib/seancer/kinds.d/sim.spectre"
+pdks_file = "/var/lib/seancer/etc/spectre-pdks.json"
+pdks_root = "/var/lib/seancer-pdks"
+selinux_bin_type = "bin_t"
+spectre_bin = "/opt/eda/bin/spectre"
+
+[[nodes]]
+name = "worker-b"
+role = "worker"
+ssh = "worker-b-host"
+systemd_scope = "user"
+seancerd_bin = "/var/lib/seancer/bin/seancerd"
+config_path = "/var/lib/seancer/etc/server.toml"
+data_root = "/var/lib/seancer/data"
+adapter_dir = "/var/lib/seancer/kinds.d/sim.spectre"

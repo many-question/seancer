@@ -1,0 +1,35 @@
+{
+  "name": "seancer-sidebar",
+  "displayName": "Seancer",
+  "description": "Monitor Seancer tasks and manage server connections in the sidebar.",
+  "publisher": "many-question",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.90.0" },
+  "extensionKind": ["workspace"],
+  "main": "./src/extension.js",
+  "categories": ["Other"],
+  "scripts": { "vscode:prepublish": "node scripts/stage-ui.mjs" },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "seancer", "title": "Seancer", "icon": "media/icon.svg" }]
+    },
+    "views": {
+      "seancer": [{ "id": "seancer.sidebar", "name": "Seancer", "type": "webview" }]
+    },
+    "commands": [
+      { "command": "seancer.focus", "title": "Seancer: Open Sidebar" },
+      { "command": "seancer.restart", "title": "Seancer: Restart Backend" }
+    ],
+    "configuration": {
+      "title": "Seancer",
+      "properties": {
+        "seancer.binPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Path to the seancer executable on the extension host."
+        }
+      }
+    }
+  }
+}
