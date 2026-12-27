@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090e14">
+  <meta name="description" content="Séancer defines an open, AI-native protocol standard and application interface for EDA compute dispatch and observation—decoupling AI agents from local, cluster, and planned cloud backends while keeping PDKs and licenses server-side.">
+  <title>Séancer — AI-Native EDA Dispatch Protocol &amp; Interface</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <defs>
+      <path id="letter-e" fill-rule="evenodd" d="M61 36H13C14 47 20 53 32 53C40 53 45 50 49 45L59 51C53 60 44 64 31 64C11 64 0 52 0 33V30C0 12 12 0 31 0C50 0 61 12 61 30ZM13 26H48C47 16 41 11 31 11C21 11 15 16 13 26Z"/>
+      <symbol id="seancer-wordmark" viewBox="0 0 466 86" fill="currentColor">
+        <!-- Uppercase S (cap height y=2..86) -->
+        <path d="M2 66L15 61C18 70 24.5 73.5 34 73.5C45 73.5 52.5 69 52.5 62C52.5 55.5 47.5 52.5 31 49.5C13 46 4 39.5 4 24.5C4 10 16.5 2 34 2C49.5 2 60 8.5 64 20L51 25C48 18 42.5 14.5 34 14.5C24 14.5 17.5 18.5 17.5 24.5C17.5 31 22.5 34 37 36.5C56 40 66 46.5 66 62C66 77.5 53 86 34 86C17.5 86 6.5 79 2 66Z"/>
+        <!-- Acute accent over e (crisp 8-unit air gap above y=22) -->
+        <path d="M111 1L125 1L108 14L99 14Z"/>
+        <use href="#letter-e" x="75" y="22"/>
+        <path transform="translate(144 22)" fill-rule="evenodd" d="M51 1H64V63H51V55C46 61 39 64 29 64C11 64 0 51 0 33V31C0 13 11 0 29 0C39 0 46 3 51 9ZM13 32C13 45 20 52 32 52C44 52 51 45 51 32C51 19 44 12 32 12C20 12 13 19 13 32Z"/>
+        <path transform="translate(221 22)" d="M0 1H13V9C18 3 25 0 34 0C50 0 59 10 59 27V63H46V29C46 17 41 12 31 12C20 12 13 19 13 30V63H0Z"/>
+        <path transform="translate(290 22)" d="M60 17L49 23C46 16 41 12 32 12C20 12 13 19 13 32C13 45 20 52 32 52C41 52 46 48 49 41L60 47C55 58 46 64 32 64C12 64 0 52 0 33V31C0 12 12 0 32 0C46 0 55 6 60 17Z"/>
+        <use href="#letter-e" x="356" y="22"/>
+        <path transform="translate(428 22)" d="M0 1H13V11C17 4 24 1 33 1H37V14H32C20 14 13 20 13 33V63H0Z"/>
+      </symbol>
+      <symbol id="github" viewBox="0 0 24 24">
+        <path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.17.08 1.79 1.2 1.79 1.2 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.2-3.13-.12-.3-.52-1.48.11-3.09 0 0 .98-.31 3.19 1.19a11.2 11.2 0 0 1 5.81 0c2.22-1.5 3.19-1.19 3.19-1.19.63 1.61.23 2.79.11 3.09a4.5 4.5 0 0 1 1.2 3.13c0 4.46-2.72 5.44-5.3 5.73.42.36.79 1.06.79 2.14v3.19c0 .31.21.67.8.55A11.6 11.6 0 0 0 12 .7Z"/>
+      </symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+      <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+      <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+      <symbol id="relay" viewBox="0 0 24 24"><path d="m12 2 10 6-10 6L2 8zM2 12l10 6 10-6M2 16l10 6 10-6"/></symbol>
+      <symbol id="server" viewBox="0 0 24 24"><path d="M2 3h20v7H2zM2 14h20v7H2zM6 6.5h1m-1 11h1m4-11h7m-7 11h7"/></symbol>
+      <symbol id="copy" viewBox="0 0 24 24"><path d="M8 8h12v13H8zM4 16H3V3h12v1"/></symbol>
+      <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h8m6 0h4"/><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/></symbol>
+      <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="spark" viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></symbol>
+    </defs>
+  </svg>
+
+  <header>
+    <div class="wrap bar">
+      <!-- BRAND SLOT: nav-icon-wordmark -->
+      <a class="brand" href="#home" data-brand-slot="nav" aria-label="Séancer home">
+        <img class="brand-badge" src="./favicon.svg" width="32" height="32" alt="">
+        <svg class="wordmark wordmark-nav" viewBox="0 0 466 86" aria-hidden="true"><use href="#seancer-wordmark"/></svg>
+      </a>
+      <nav aria-label="Main">
+        <a href="#overview" data-i18n="nav.overview">Overview</a>
+        <a href="#scenarios" data-i18n="nav.scenarios">Why Seancer</a>
+        <a href="#compare" data-i18n="nav.compare">Compare</a>
+        <a href="#use" data-i18n="nav.use">Get Started</a>
+      </nav>
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+        </div>
+        <a class="button source" href="https://github.com/many-question/seancer" target="_blank" rel="noopener">
+          <svg aria-hidden="true"><use href="#github"/></svg>GitHub<svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- HERO -->
+    <section id="home">
+      <div class="wrap hero">
+        <div class="intro">
+          <a class="version" href="https://github.com/many-question/seancer/releases" target="_blank" rel="noopener">
+            <i></i> v0.2.0 <span data-i18n="hero.license">MIT License</span>
+          </a>
+          <!-- BRAND SLOT: hero-wordmark -->
+          <div class="hero-wordmark" data-brand-slot="wordmark">
+            <h1>
+              <img class="hero-logo" src="./favicon.svg" width="58" height="58" alt="">
+              <svg class="wordmark wordmark-hero" viewBox="0 0 466 86" role="img" aria-label="Séancer"><use href="#seancer-wordmark"/></svg>
+            </h1>
+          </div>
+          <p data-i18n-html="hero.lead">An open <strong>AI-native EDA dispatch protocol &amp; interface layer</strong>. AI coding agents run Spectre and Calibre through one stable contract—decoupled from compute backends while PDKs and licenses stay server-side.</p>
+          <div class="actions">
+            <a class="button primary" href="#use"><svg aria-hidden="true"><use href="#spark"/></svg><span data-i18n="hero.ctaPrimary">Use with Your Agent</span></a>
+            <a class="button" href="#releases"><svg aria-hidden="true"><use href="#download"/></svg><span data-i18n="hero.ctaSecondary">Releases</span></a>
+          </div>
+          <div class="specs" data-i18n-html="hero.specs">AI-native open protocol <b>/</b> App-layer interface <b>/</b> PDKs stay on server <b>/</b> MIT</div>
+        </div>
+
+        <!-- BRAND SLOT: hero-art -->
+        <div class="hero-art" data-brand-slot="hero-art">
+          <div class="stage" id="hero-stage">
+            <canvas id="swarm-canvas" aria-hidden="true"></canvas>
+            <button id="core-btn" class="core-btn" type="button" aria-label="Summon a burst of EDA compute jobs" title="Summon a burst of EDA compute jobs">
+              <span class="core-breath" id="core-breath">
+                <svg class="core-vector" viewBox="36 36 56 56" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="core-tl" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#FFE7A8"/>
+                      <stop offset="100%" stop-color="#FFC857"/>
+                    </linearGradient>
+                    <linearGradient id="core-tr" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#FFB547"/>
+                      <stop offset="100%" stop-color="#FF9F1C"/>
+                    </linearGradient>
+                    <linearGradient id="core-bl" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#F58B0B"/>
+                      <stop offset="100%" stop-color="#E07304"/>
+                    </linearGradient>
+                    <linearGradient id="core-br" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#C95D02"/>
+                      <stop offset="100%" stop-color="#9E4100"/>
+                    </linearGradient>
+                    <linearGradient id="core-table" x1="15%" y1="10%" x2="85%" y2="90%">
+                      <stop offset="0%" stop-color="#FFF5D6" stop-opacity="0.72"/>
+                      <stop offset="52%" stop-color="#FFC45E" stop-opacity="0.34"/>
+                      <stop offset="100%" stop-color="#D96E04" stop-opacity="0.22"/>
+                    </linearGradient>
+                    <linearGradient id="core-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#FFF4D1" stop-opacity="0.95"/>
+                      <stop offset="48%" stop-color="#FFB74D" stop-opacity="0.7"/>
+                      <stop offset="100%" stop-color="#FF8C00" stop-opacity="0.4"/>
+                    </linearGradient>
+                  </defs>
+                  <!-- 4 directional amber prism facets -->
+                  <path d="M64 44L64 64L44 64Z" fill="url(#core-tl)"/>
+                  <path d="M64 44L84 64L64 64Z" fill="url(#core-tr)"/>
+                  <path d="M44 64L64 64L64 84Z" fill="url(#core-bl)"/>
+                  <path d="M84 64L64 84L64 64Z" fill="url(#core-br)"/>
+                  <!-- Restrained inner crystal table & optical ridges -->
+                  <path d="M64 55.5L72.5 64L64 72.5L55.5 64Z" fill="url(#core-table)"/>
+                  <path d="M64 44.6V55.5M44.6 64H55.5M64 55.5L55.5 64L64 72.5" fill="none" stroke="#FFF6DC" stroke-opacity="0.62" stroke-width="0.85" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M64 55.5L72.5 64L64 72.5" fill="none" stroke="#FFE09E" stroke-opacity="0.28" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"/>
+                  <!-- Crisp warm-gold outer edge -->
+                  <path d="M64 44L84 64L64 84L44 64Z" fill="none" stroke="url(#core-rim)" stroke-width="1.15" stroke-linejoin="round"/>
+                  <!-- Transient specular highlight synced to --glow -->
+                  <g class="core-spark">
+                    <path d="M64 44L64 64L44 64Z" fill="#FFFBF0" opacity="0.78"/>
+                    <path d="M64 55.5L72.5 64L64 72.5L55.5 64Z" fill="#FFFFFF" opacity="0.55"/>
+                  </g>
+                </svg>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 01 / WHAT SEANCER IS -->
+    <section id="overview" class="wrap block">
+      <div class="heading">
+        <div>
+          <div class="kicker" data-i18n="s1.kicker">01 / What Seancer Is</div>
+          <h2 data-i18n="s1.title">One AI-native protocol layer—decoupled from compute backends.</h2>
+        </div>
+        <a class="doc" href="https://github.com/many-question/seancer/blob/main/docs/protocol.md" target="_blank" rel="noopener"><span data-i18n="s1.doc">Docs</span> <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+
+      <div class="panel network">
+        <div class="diagram-wrap">
+          <div class="diagram" role="group" aria-label="Select a node to inspect">
+            <button type="button" aria-pressed="true" data-node="agent">
+              <svg aria-hidden="true"><use href="#terminal"/></svg>
+              <span data-i18n="topo.agent">AI Agent</span>
+              <code>Skill + CLI / MCP</code>
+            </button>
+            <span class="wire" aria-hidden="true"></span>
+            <button type="button" aria-pressed="false" data-node="entry">
+              <svg aria-hidden="true"><use href="#relay"/></svg>
+              <span data-i18n="topo.entry">Entry Gateway</span>
+              <code data-i18n="topo.entrySub">1-hop relay</code>
+            </button>
+            <span class="wire" aria-hidden="true"></span>
+            <button type="button" aria-pressed="false" data-node="worker">
+              <svg aria-hidden="true"><use href="#server"/></svg>
+              <span data-i18n="topo.worker">Compute Backends</span>
+              <code data-i18n="topo.workerSub">Local · Cloud (Roadmap)</code>
+            </button>
+          </div>
+          <div class="side-surfaces" role="group" aria-label="Human and ops views">
+            <button type="button" aria-pressed="false" data-node="oversight">
+              <svg aria-hidden="true"><use href="#eye"/></svg>
+              <span><strong data-i18n="topo.oversight">Human Oversight</strong><code>Web UI · Desktop · VS Code</code></span>
+            </button>
+            <button type="button" aria-pressed="false" data-node="ops">
+              <svg aria-hidden="true"><use href="#sliders"/></svg>
+              <span><strong data-i18n="topo.ops">Fleet Ops</strong><code data-i18n="topo.opsSub">seancer-ops over OpenSSH</code></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="inspector">
+          <div class="label"><i></i> <span data-i18n="topo.roleLabel">Role</span></div>
+          <div aria-live="polite" aria-atomic="true">
+            <h3 id="node-title">AI Coding Agent</h3>
+            <p id="node-info">Primary operator. Speaks Seancer's open AI-native protocol via CLI, MCP, and Skills—running EDA tasks with one stable contract even as compute backends evolve.</p>
+            <p class="boundary" id="node-boundary">Stable application interface: sends design files and logical PDK keys only.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 / WHY SEANCER -->
+    <section id="scenarios" class="wrap block">
+      <div class="heading">
+        <div>
+          <div class="kicker" data-i18n="s2.kicker">02 / Why Seancer</div>
+          <h2 data-i18n="s2.title">Built for autonomous IC design loops</h2>
+        </div>
+        <a class="doc" href="https://github.com/many-question/seancer/tree/main/adapters" target="_blank" rel="noopener"><span data-i18n="s2.doc">Adapters</span> <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+
+      <div class="grid-4">
+        <article>
+          <h3 data-i18n="sc.c1t">Autonomous PVT Sweeps</h3>
+          <p data-i18n="sc.c1p">Run Spectre 26.1 across corners and variables using logical PDK keys—zero hardcoded site paths, structured summaries back.</p>
+          <samp>Spectre 26.1 · sim.spectre@1</samp>
+        </article>
+        <article>
+          <h3 data-i18n="sc.c2t">Signoff Loops Agents Understand</h3>
+          <p data-i18n-html="sc.c2p">Calibre 2025.2 DRC, LVS, and PEX separate design violations (<code>exit 7</code>) from tool crashes so agents inspect reports and iterate.</p>
+          <samp>Calibre 2025.2 · exit 7</samp>
+        </article>
+        <article>
+          <h3 data-i18n="sc.c3t">One Entry, Decoupled Compute</h3>
+          <p data-i18n="sc.c3p">Configure one gateway today to route across 1-hop local workers by live quotes; planned cloud and cluster backends (K8s, Slurm, LSF) slot in behind the same protocol.</p>
+          <samp data-i18n="sc.c3s">1-Hop Relay · Cloud Roadmap</samp>
+        </article>
+        <article>
+          <h3 data-i18n="sc.c4t">Crash-Safe Long Runs</h3>
+          <p data-i18n-html="sc.c4p">Idempotent <code>--run-id</code> recovery prevents duplicate jobs from burning licenses, with blocking waits instead of wasteful polling.</p>
+          <samp data-i18n="sc.c4s">--run-id · Zero polling</samp>
+        </article>
+      </div>
+    </section>
+
+    <!-- 03 / TRADITIONAL FLOW VS. SEANCER -->
+    <section id="compare" class="wrap block">
+      <div class="heading">
+        <div>
+          <div class="kicker" data-i18n="s3.kicker">03 / Traditional Flow vs. Seancer</div>
+          <h2 data-i18n="s3.title">Why agents struggle on raw SSH &amp; batch scripts</h2>
+        </div>
+        <a class="doc" href="https://github.com/many-question/seancer/blob/main/docs/client.md" target="_blank" rel="noopener"><span data-i18n="s3.doc">Client spec</span> <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+
+      <div class="panel">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th scope="col" data-i18n="cmp.h1">Area</th>
+              <th scope="col" data-i18n="cmp.h2">Traditional SSH / LSF / Slurm</th>
+              <th scope="col" class="col-seancer">Seancer</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row" data-i18n="cmp.r1k">Agent Protocol</th>
+              <td data-label="Traditional" data-i18n="cmp.r1a">Ad-hoc SSH shells and fragile log regexes.</td>
+              <td data-label="Seancer" data-i18n="cmp.r1b">Open AI-native protocol: JSON CLI, MCP, and self-describing kinds.</td>
+            </tr>
+            <tr>
+              <th scope="row" data-i18n="cmp.r2k">PDK &amp; IP Boundary</th>
+              <td data-label="Traditional" data-i18n="cmp.r2a">NFS paths hardcoded into netlists and prompts.</td>
+              <td data-label="Seancer" data-i18n="cmp.r2b">Logical PDK keys; tools, rules, and licenses stay on-server.</td>
+            </tr>
+            <tr>
+              <th scope="row" data-i18n="cmp.r3k">Retries &amp; Verdicts</th>
+              <td data-label="Traditional" data-i18n="cmp.r3a">Blind retries burn licenses; crashes blur DRC failures.</td>
+              <td data-label="Seancer" data-i18n-html="cmp.r3b">Idempotent <code>--run-id</code> recovery; <code>exit 7</code> marks design violations.</td>
+            </tr>
+            <tr>
+              <th scope="row" data-i18n="cmp.r4k">Compute &amp; Scaling</th>
+              <td data-label="Traditional" data-i18n="cmp.r4a">Tightly coupled to one scheduler, jump host, or box.</td>
+              <td data-label="Seancer" data-i18n="cmp.r4b">App-layer interface: 1-hop local clusters today; K8s, Slurm &amp; cloud planned (Roadmap).</td>
+            </tr>
+            <tr>
+              <th scope="row" data-i18n="cmp.r5k">Waiting &amp; Oversight</th>
+              <td data-label="Traditional" data-i18n-html="cmp.r5a"><code>sleep</code> loops burn tokens; SSH to <code>tail</code> logs.</td>
+              <td data-label="Seancer" data-i18n-html="cmp.r5b">Blocking waits for agents; zero-build UI and <code>seancer-ops</code> for humans.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 04 / HOW TO USE — JUST TELL YOUR AGENT -->
+    <section id="use" class="wrap block">
+      <div class="heading">
+        <div>
+          <div class="kicker" data-i18n="s4.kicker">04 / How to Use</div>
+          <h2 data-i18n="s4.title">Just tell your agent</h2>
+          <p class="sublead" data-i18n-html="s4.sublead">You rarely type <code>seancer</code> commands yourself. Give your AI agent the Skill and talk to it in plain English.</p>
+        </div>
+        <a class="doc" href="https://github.com/many-question/seancer/tree/main/skills" target="_blank" rel="noopener"><span data-i18n="s4.doc">Skills on GitHub</span> <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+
+      <!-- Step 1: Install & Skills -->
+      <div class="step-block">
+        <div class="step-head"><span data-i18n="u.st1b">Step 1</span><h3 data-i18n="u.st1t">Let your agent install Seancer &amp; Skills</h3></div>
+        <div class="prompt-card featured">
+          <div class="prompt-top">
+            <span class="tag" data-i18n="u.p1tag">SETUP PROMPT · PASTE INTO CLAUDE CODE / CODEX / GEMINI</span>
+            <button type="button" class="copy-btn" data-copy="p-setup"><svg aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button>
+          </div>
+          <p id="p-setup" class="prompt-line" data-i18n="u.p1">Install Seancer (client/v0.2.0) and the seancer-client skill from github.com/many-question/seancer, connect to my entry server using SEANCER_ENTRY_KEY, and verify with seancer servers.</p>
+        </div>
+
+        <div class="skill-bar">
+          <div class="skill-pill">
+            <strong><code>seancer-client</code></strong>
+            <span data-i18n="u.sk1">For IC design &amp; verification agents</span>
+            <a href="https://github.com/many-question/seancer/tree/main/skills/seancer-client" target="_blank" rel="noopener">SKILL.md ↗</a>
+            <a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-client-skill-v0.2.0.tar.gz" data-i18n="u.dlTar">Download .tar.gz ↓</a>
+          </div>
+          <div class="skill-pill">
+            <strong><code>seancer-deploy</code></strong>
+            <span data-i18n="u.sk2">For server &amp; fleet ops agents</span>
+            <a href="https://github.com/many-question/seancer/tree/main/skills/seancer-deploy" target="_blank" rel="noopener">SKILL.md ↗</a>
+            <a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/seancer-server-bundle-v0.2.0.tar.gz" data-i18n="u.dlBundle">Server bundle ↓</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 2: Single-prompt examples -->
+      <div class="step-block">
+        <div class="step-head"><span data-i18n="u.st2b">Step 2</span><h3 data-i18n="u.st2t">Run EDA tasks with a single prompt</h3></div>
+        <div class="prompt-list">
+          <div class="prompt-card">
+            <div class="prompt-top">
+              <span class="tag" data-i18n="u.p2tag">CIRCUIT SIMULATION</span>
+              <button type="button" class="copy-btn" data-copy="p-sim"><svg aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button>
+            </div>
+            <p id="p-sim" class="prompt-line" data-i18n="u.p2">/seancer-client Run a TT/SS/FF Spectre simulation on tb_ota.scs and summarize gain and phase margin.</p>
+          </div>
+          <div class="prompt-card">
+            <div class="prompt-top">
+              <span class="tag amber" data-i18n="u.p3tag">PHYSICAL VERIFICATION</span>
+              <button type="button" class="copy-btn" data-copy="p-drc"><svg aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button>
+            </div>
+            <p id="p-drc" class="prompt-line" data-i18n="u.p3">/seancer-client Run Calibre DRC &amp; LVS on top.gds, inspect any violations, and help fix them.</p>
+          </div>
+          <div class="prompt-card">
+            <div class="prompt-top">
+              <span class="tag" data-i18n="u.p4tag">SERVER DEPLOYMENT</span>
+              <button type="button" class="copy-btn" data-copy="p-ops"><svg aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button>
+            </div>
+            <p id="p-ops" class="prompt-line" data-i18n="u.p4">/seancer-deploy Set up seancerd on our EDA server and expose Spectre 26.1 and Calibre 2025.2.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 3: Human oversight & compact releases -->
+      <div id="releases" class="step-block">
+        <div class="step-head"><span data-i18n="u.st3b">Step 3</span><h3 data-i18n="u.st3t">Watch progress anytime &amp; grab releases</h3></div>
+        <div class="panel release-bar">
+          <div class="release-main">
+            <p data-i18n-html="u.oversight">While your agent runs jobs, watch live queues, logs, and quotas in <code>seancer ui</code>, the Tauri desktop app, or the VS Code Remote-SSH sidebar.</p>
+            <div class="release-actions">
+              <a class="button primary sm" href="https://github.com/many-question/seancer/releases/tag/client/v0.2.0" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#download"/></svg><span data-i18n="u.btnClient">Client v0.2.0</span></a>
+              <a class="button sm" href="https://github.com/many-question/seancer/releases/tag/server/v0.2.0" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#download"/></svg><span data-i18n="u.btnServer">Server v0.2.0</span></a>
+              <a class="doc" href="https://github.com/many-question/seancer/releases" target="_blank" rel="noopener"><span data-i18n="u.allRel">All Releases</span> <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+              <a class="doc" href="https://github.com/many-question/seancer/blob/main/docs/releasing.md" target="_blank" rel="noopener"><span data-i18n="u.docs">Docs</span> <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+            </div>
+          </div>
+
+          <details class="archive-drawer">
+            <summary data-i18n="u.drawer">Direct v0.2.0 archives &amp; SHA256SUMS</summary>
+            <div class="archive-cols">
+              <div>
+                <h4 data-i18n-html="u.colClient">Client · <code>client/v0.2.0</code></h4>
+                <ul>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-v0.2.0-linux-amd64.tar.gz">seancer-v0.2.0-linux-amd64.tar.gz</a> <span>Linux x64 CLI</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-v0.2.0-linux-arm64.tar.gz">seancer-v0.2.0-linux-arm64.tar.gz</a> <span>Linux arm64 CLI</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-v0.2.0-darwin-arm64.tar.gz">seancer-v0.2.0-darwin-arm64.tar.gz</a> <span>macOS arm64 CLI</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-v0.2.0-darwin-amd64.tar.gz">seancer-v0.2.0-darwin-amd64.tar.gz</a> <span>macOS x64 CLI</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-v0.2.0-windows-amd64.zip">seancer-v0.2.0-windows-amd64.zip</a> <span>Windows x64 CLI</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-desktop-v0.2.0-windows-amd64.zip">seancer-desktop-v0.2.0-windows-amd64.zip</a> <span>Desktop (Win)</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-desktop-v0.2.0-linux-amd64.tar.gz">seancer-desktop-v0.2.0-linux-amd64.tar.gz</a> <span>Desktop (Linux)</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-desktop-v0.2.0-darwin-arm64.tar.gz">seancer-desktop-v0.2.0-darwin-arm64.tar.gz</a> <span>Desktop (macOS arm64)</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-desktop-v0.2.0-darwin-amd64.tar.gz">seancer-desktop-v0.2.0-darwin-amd64.tar.gz</a> <span>Desktop (macOS x64)</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-sidebar-v0.2.0.vsix">seancer-sidebar-v0.2.0.vsix</a> <span>VS Code sidebar</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/seancer-client-skill-v0.2.0.tar.gz">seancer-client-skill-v0.2.0.tar.gz</a> <span>Client Skill</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/client/v0.2.0/SHA256SUMS.txt">SHA256SUMS.txt</a> <span>Checksums</span></li>
+                </ul>
+              </div>
+              <div>
+                <h4 data-i18n-html="u.colServer">Server · <code>server/v0.2.0</code></h4>
+                <ul>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/seancerd-v0.2.0-linux-amd64.tar.gz">seancerd-v0.2.0-linux-amd64.tar.gz</a> <span>Linux x64 daemon</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/seancerd-v0.2.0-linux-arm64.tar.gz">seancerd-v0.2.0-linux-arm64.tar.gz</a> <span>Linux arm64 daemon</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/seancer-ops-v0.2.0-linux-amd64.tar.gz">seancer-ops-v0.2.0-linux-amd64.tar.gz</a> <span>Ops (Linux x64)</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/seancer-ops-v0.2.0-linux-arm64.tar.gz">seancer-ops-v0.2.0-linux-arm64.tar.gz</a> <span>Ops (Linux arm64)</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/seancer-ops-v0.2.0-darwin-arm64.tar.gz">seancer-ops-v0.2.0-darwin-arm64.tar.gz</a> <span>Ops (macOS arm64)</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/seancer-ops-v0.2.0-darwin-amd64.tar.gz">seancer-ops-v0.2.0-darwin-amd64.tar.gz</a> <span>Ops (macOS x64)</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/seancer-ops-v0.2.0-windows-amd64.zip">seancer-ops-v0.2.0-windows-amd64.zip</a> <span>Ops (Windows x64)</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/seancer-server-bundle-v0.2.0.tar.gz">seancer-server-bundle-v0.2.0.tar.gz</a> <span>Templates, adapters &amp; Skill</span></li>
+                  <li><a href="https://github.com/many-question/seancer/releases/download/server/v0.2.0/SHA256SUMS.txt">SHA256SUMS.txt</a> <span>Checksums</span></li>
+                </ul>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap bar">
+      <!-- BRAND SLOT: footer-icon-wordmark -->
+      <a class="brand" href="#home" data-brand-slot="footer" aria-label="Séancer home">
+        <img class="brand-badge" src="./favicon.svg" width="24" height="24" alt="">
+        <svg class="wordmark wordmark-footer" viewBox="0 0 466 86" aria-hidden="true"><use href="#seancer-wordmark"/></svg>
+      </a>
+      <div class="footer-links">
+        <a href="https://github.com/many-question/seancer/blob/main/docs/protocol.md" target="_blank" rel="noopener" data-i18n="ft.protocol">Protocol</a>
+        <a href="https://github.com/many-question/seancer/blob/main/docs/client.md" target="_blank" rel="noopener" data-i18n="ft.client">Client</a>
+        <a href="https://github.com/many-question/seancer/blob/main/docs/server.md" target="_blank" rel="noopener" data-i18n="ft.server">Server</a>
+        <a href="https://github.com/many-question/seancer/blob/main/docs/ops.md" target="_blank" rel="noopener" data-i18n="ft.ops">Ops</a>
+        <a href="https://github.com/many-question/seancer/blob/main/LICENSE" target="_blank" rel="noopener" data-i18n="ft.license">MIT License</a>
+        <a href="https://github.com/many-question/seancer" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

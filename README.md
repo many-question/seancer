@@ -2,6 +2,8 @@
 
 A decentralized, agent-friendly EDA compute task dispatch and observation system for IC design, built to coordinate compute resources and EDA tools across an organization.
 
+> Project website: **[many-question.github.io/seancer](https://many-question.github.io/seancer/)**
+
 - **Server (`seancerd`)**: A single static pure-Go binary (Linux only, embedded pure-Go SQLite WAL) handling task queuing and scheduling, resource/quota/cost accounting, file pinning and garbage collection, `cgroup_bwrap` sandbox isolation, external EDA task adapter loading, and single-hop unified entry relaying (`[[relays]]` + `[gateway]`). PDKs, rule decks, EDA tools, and licenses stay entirely on the server.
 - **Client (`seancer`)**: A cross-platform single binary (Windows / Linux / macOS) providing a non-interactive CLI, `seancer mcp` (stdio JSON-RPC) for AI agents, an authenticated loopback web console `seancer ui` (full web view and compact `--panel` sidebar), plus a thin Tauri desktop shell and a VS Code workspace sidebar extension. Configuring a single entry node automatically discovers all 1-hop relay workers.
 - **Fleet Operations Tool (`seancer-ops`)**: A cross-platform, agentless SSH fleet management binary (CLI and embedded loopback Web GUI) that reuses system OpenSSH to inspect multi-node status, verify read-only PDK directories, manage users/API keys/quotas, and roll out `seancerd` and adapter updates.
@@ -75,6 +77,7 @@ seancer mcp
 | [apps/vscode/](apps/vscode/README.md) | Zero-dependency VS Code workspace sidebar extension (native Remote-SSH support) |
 | [skills/seancer-deploy/](skills/seancer-deploy/SKILL.md) | AI Agent Skill: server deployment, entry-gateway networking, Calibre onboarding, and `seancer-ops` fleet management |
 | [skills/seancer-client/](skills/seancer-client/SKILL.md) | AI Agent Skill: client setup, CLI/MCP orchestration, Spectre simulation, Calibre verification, and UI panels |
+| [site/](site/) | Static project landing page published to GitHub Pages (zero-build HTML/CSS/JS, EN/中文) |
 
 ## Core Design Principles
 
