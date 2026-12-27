@@ -115,12 +115,13 @@ Monitors, optimization loops, and similar workflows are all implemented this way
 | `instance_id` | UUID randomly generated on the server's first startup and persisted thereafter. Clients use it to determine whether the same server still sits behind a URL |
 | `name` | Display name; not required to be unique |
 | `price` | Unit for prices and costs (such as `CNY` or an internal accounting unit), and the storage price (per GB per minute). The storage price is set uniformly by the server and applies to all of a user's files. Compute pricing is obtained via quotes; see §2.3 |
-| `limits` | Per-task resource ceilings for each mode; per-user cap on non-terminal tasks `max_active_tasks`; per-request task count limit for atomic batch submission (§4.7) `max_batch_submit`; per-user storage quota `storage_bytes`. A mode omitted from `limits` is not supported by the server |
+| `limits` | Per-task resource ceilings for each mode (already clamped to any per-user concurrent caps); optional `max_user_cpu` and `max_user_memory_mb` report the user's aggregate concurrent limits across all modes (omitted or `0` means unlimited); per-user cap on non-terminal tasks `max_active_tasks`; per-request task count limit for atomic batch submission (§4.7) `max_batch_submit`; per-user storage quota `storage_bytes`. A mode omitted from `limits` is not supported by the server |
 | `resources` | PDKs, program runtimes, etc. hosted on the server, for agents to inspect |
 | `features` | Extension features supported by the server; empty in v1. See §7 |
 | `relays` | Optional. Present only when `features` includes `"relays"`: list of downstream nodes that this node can relay requests to, with elements of the form `{"name": "<alias>"}` (`name` must be at least 2 characters, contain only `[A-Za-z0-9._-]`, and be unique within this node); see §7.3 |
 | `host_load` | Optional. Snapshot of host OS load averages (`cpu_count`, `load1`, `load5`) from Linux `/proc/loadavg`; omitted if unavailable |
-| `capacity` | Optional. Snapshot of the scheduler ledger (`total_cpu`, `free_cpu`, `total_memory_mb`, `free_memory_mb`, `reserved_tasks`) representing live node reservations |
+| `capacity` | Optional. Snapshot of the scheduler ledger (`total_cpu`, `free_cpu`, `total_memory_mb`, `free_memory_mb`, `reserved_tasks`) representing live node-wide reservations |
+| `user_capacity` | Optional. Snapshot of the current user's aggregate reservations (`used_cpu`, `used_memory_mb`) across all three modes and effective headroom (`free_cpu`, `free_memory_mb` = `max(0, min(node_free, user_remaining))`) |
 
 ### 2.2 `GET /v1/kinds` and `GET /v1/kinds/{kind}`
 
@@ -193,7 +194,7 @@ Prices and costs are for internal accounting and server selection; the protocol 
 
 ### 2.4 `GET /v1/usage`
 
-Returns the current user's usage on this server: storage occupancy, accumulated cost, and active task counts.
+Returns the current user's usage on this server: storage occupancy, accumulated cost, active task counts, and (when compute budgets are enabled on the node) an optional `budget` snapshot independent of `?since=`. Amounts are denominated in `unit` at `0.000001` precision: `balance = posted_balance - running_cost` (available credits, posted balance after elapsed refills, and unposted live compute cost of running tasks), alongside `cap`, `refill_amount`, `refill_period_s`, and `next_refill_at`. When `balance <= 0`, `in_debt` is `true` and `can_submit` is `false`: new quotes and submissions return `503 busy` (idempotent replays still succeed), running tasks continue uninterrupted, and ready queued tasks display a dynamic waiting-for-credits `message` without incrementing `version`.
 
 ```json
 {
@@ -279,6 +280,7 @@ The entire task specification must not exceed 1 MiB.
 - Exceeding any limit at runtime, or exhausting the user's storage quota, terminates the task with error code `limit_exceeded`. The sole exception is a `service` task reaching its runtime limit; see §4.4.
 
 **Task Count**
+- If a single task exceeds the user's absolute concurrent cap (`max_user_cpu` / `max_user_memory_mb`), quoting or submission returns `422 unsupported` (with `error.task` for batch requests). When remaining user headroom is temporarily insufficient, `call` and `service` return `503 busy` while `batch` tasks queue.
 - When the user's number of non-terminal tasks reaches `limits.max_active_tasks`, submission returns `busy`.
 - This ceiling prevents malfunctioning programs from submitting tasks without bound.
 

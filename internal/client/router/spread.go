@@ -141,7 +141,7 @@ func (u allocation) add(c *Candidate) allocation {
 }
 
 func (u allocation) pressure(c *Candidate) (float64, bool) {
-	cap, load := c.info.Capacity, c.info.HostLoad
+	cap, load := effectiveCapacity(c.info), c.info.HostLoad
 	if cap == nil || load == nil || cap.TotalCPU <= 0 || cap.TotalMemoryMB <= 0 || load.CPUCount <= 0 {
 		return 0, false
 	}

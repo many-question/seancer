@@ -34,10 +34,18 @@ seancer-ops user enable alice
 seancer-ops key create alice --desc "batch jobs"
 seancer-ops key list alice
 seancer-ops key revoke abcdef12
+seancer-ops user budget alice --cap 1000 --refill-amount 100 --period-s 3600
+seancer-ops user credit alice add 50
+seancer-ops user show alice
+seancer-ops user limits alice --cpu 8 --memory-mb default
 seancer-ops quota set alice default --all
 ```
 
 `status` inspects all nodes in parallel using a single SSH connection per node. `pdk list` additionally counts non-symlink files, checks whether the service account has write permissions, and lists variant/corner names while skipping symlinks. Both accept `--node` to target one node and never return raw model paths or contents.
+
+On nodes with compute wallets enabled, `user credit alice add 50`, `sub 10`, and `set -20` adjust real-time available balance (top-ups may exceed the automatic refill cap), and individual budget policy overrides accept `default` to inherit node settings. Credit and budget commands apply only to the selected node; entry and worker nodes maintain independent wallets. In the web UI, the user card's Wallet action queries `admin user show` on demand; `user list` does not compute live balances.
+
+Per-user concurrency limits aggregate reservations across all three modes (`0` means unlimited, `default` inherits node config, and omitted dimensions stay unchanged). Inspecting and updating user limits/wallets requires a `seancerd` build supporting those admin subcommands; `user list` remains backward-compatible with older databases.
 
 User, key, and quota commands default to the `entry` node and accept `--node`. `quota set` also supports `--all` (each target node must already have the user). `user list` queries `[server].db_path` (or `<data_root>/db/seancer.sqlite3`) in read-only mode; on older Python versions without `tomllib`, standard single-line quoted `db_path` entries are supported. `key create` prints the plaintext token once—avoid logging or redirecting its output. `key revoke` accepts a full key ID or an 8-character prefix.
 

@@ -53,7 +53,7 @@ func (s *Store) CreateUser(ctx context.Context, name string, quota *int64, prepa
 		}
 	}
 	err = s.WriteTx(ctx, func(tx *sql.Tx) error {
-		return insertUser(tx, id, name, quota)
+		return s.insertUser(tx, id, name, quota)
 	})
 	return id, err
 }
@@ -116,9 +116,13 @@ func IssueToken(tx *sql.Tx, uid, id, token string) error {
 	return err
 }
 
-func insertUser(tx *sql.Tx, id, name string, quota *int64) error {
+func (s *Store) insertUser(tx *sql.Tx, id, name string, quota *int64) error {
 	now := Stamp(Now())
-	_, err := tx.Exec("INSERT INTO users(user_id,username,quota_bytes,created_at,storage_settled_at) VALUES(?,?,?,?,?)", id, name, quota, now, now)
+	var balance, settled any
+	if s.Budget.Enabled() {
+		balance, settled = money(s.Budget.Cap), now
+	}
+	_, err := tx.Exec("INSERT INTO users(user_id,username,quota_bytes,created_at,storage_settled_at,credit_balance,credit_settled_at) VALUES(?,?,?,?,?,?,?)", id, name, quota, now, now, balance, settled)
 	return err
 }
 
@@ -145,11 +149,35 @@ func (s *Store) GatewayUser(ctx context.Context, name string, create bool, prepa
 				return e
 			}
 			u = User{ID: id, Name: name, Quota: s.DefaultQuota}
-			return insertUser(tx, id, name, nil)
+			return s.insertUser(tx, id, name, nil)
 		})
 	}
 	if disabled {
 		return User{}, sql.ErrNoRows
 	}
 	return u, err
+}
+
+type UserLimits struct {
+	CPU      int64 `json:"max_cpu"`
+	MemoryMB int64 `json:"max_memory_mb"`
+}
+
+func (s *Store) UserLimits(ctx context.Context, uid string, defaults UserLimits) (UserLimits, error) {
+	var l UserLimits
+	err := s.ReadDB().QueryRowContext(ctx, "SELECT coalesce(max_cpu,?),coalesce(max_memory_mb,?) FROM users WHERE user_id=?", defaults.CPU, defaults.MemoryMB, uid).Scan(&l.CPU, &l.MemoryMB)
+	return l, err
+}
+
+// Missing options leave their column untouched. A supplied nil restores inheritance.
+func (s *Store) UpdateLimits(ctx context.Context, name string, fields map[string]*int64) error {
+	cpu, c := fields["cpu"]
+	mem, m := fields["memory-mb"]
+	if !c && !m {
+		return errors.New("expected --cpu or --memory-mb")
+	}
+	return s.WriteTx(ctx, func(tx *sql.Tx) error {
+		return one(tx.Exec(`UPDATE users SET max_cpu=CASE WHEN ? THEN ? ELSE max_cpu END,
+ max_memory_mb=CASE WHEN ? THEN ? ELSE max_memory_mb END WHERE username=?`, c, cpu, m, mem, name))
+	})
 }

@@ -527,3 +527,21 @@ func TestPlanPressureMixedThreeNodes(t *testing.T) {
 		t.Fatal(p.Order)
 	}
 }
+
+func TestWithdrawSkipsIndebtedServer(t *testing.T) {
+	r, a, _ := fixture(t)
+	queued := proto.Task{ID: "tsk_q", Version: 1, State: proto.Queued}
+	a.submit = func(_ []byte, _ int) (int, any) {
+		a.usage.Budget = &proto.BudgetUsage{Balance: -5, CanSubmit: false, InDebt: true}
+		return 201, queued
+	}
+	a.get = func(_ string) proto.Task { return queued }
+	a.cancel = func() (int, any) { return 200, proto.Task{ID: "tsk_q", Version: 2, State: proto.Canceled} }
+	req := request()
+	req.Wait = 120 * time.Millisecond
+	res, err := r.Run(t.Context(), req)
+	check(t, err, 4, "")
+	if a.cancels != 0 || res.Handles[""] != "aa/tsk_q" {
+		t.Fatal("indebted queued task should not be withdrawn", a.cancels, res)
+	}
+}

@@ -142,6 +142,10 @@ func (s *Store) Usage(ctx context.Context, uid string, since *time.Time) (proto.
 			return err
 		}
 		now := Now()
+		u.Budget, err = s.Wallet(tx, uid, now)
+		if err != nil {
+			return err
+		}
 		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 		if since != nil {
 			start = since.UTC()

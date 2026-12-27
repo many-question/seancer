@@ -109,7 +109,24 @@ func routes(c config.Config, db *store.Store, files *storage.Files, registry *ki
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
 		u := user(r)
 		info := c.Info(db.InstanceID, u.Name, u.Quota)
-		capacity := admission.Ledger.Snapshot()
+		limits, err := admission.UserLimits(r.Context(), u.ID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		capacity, available := admission.Ledger.SnapshotUser(u.ID, limits)
+		if limits.CPU > 0 || limits.MemoryMB > 0 {
+			info.UserCapacity = &available
+			info.Limits.MaxUserCPU, info.Limits.MaxUserMemoryMB = limits.CPU, limits.MemoryMB
+			for _, v := range []*proto.Resources{info.Limits.Call, info.Limits.Batch, &info.Limits.Service.Resources} {
+				if limits.CPU > 0 {
+					v.CPU = min(v.CPU, limits.CPU)
+				}
+				if limits.MemoryMB > 0 {
+					v.MemoryMB = min(v.MemoryMB, limits.MemoryMB)
+				}
+			}
+		}
 		info.Capacity = &capacity
 		if raw, err := os.ReadFile("/proc/loadavg"); err == nil {
 			load := proto.HostLoad{CPUCount: int64(runtime.NumCPU())}

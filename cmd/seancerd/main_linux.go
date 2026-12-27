@@ -65,12 +65,16 @@ func run(args []string) error {
 		return err
 	}
 	defer db.Close()
+	db.Budget, db.Unit = c.Budget, c.Price.Unit
 	files := storage.New(db, c.Server.DataRoot, c.Limits.Upload)
 	if rest[0] == "admin" {
 		if err = files.Identity(); err != nil {
 			return err
 		}
 		return admin(ctx, c, db, files, rest[1:])
+	}
+	if c.Budget.Enabled() && c.Price.CPU == 0 && c.Price.Memory == 0 {
+		log.Print("budget enabled with zero compute prices")
 	}
 	// Only one daemon may replay and sweep this root. Admin stays independent.
 	if err = os.MkdirAll(c.Server.DataRoot, 0700); err != nil {

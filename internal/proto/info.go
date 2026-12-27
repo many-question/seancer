@@ -19,14 +19,16 @@ type ServiceLimits struct {
 }
 
 type Limits struct {
-	Call           *Resources     `json:"call,omitempty"`
-	Batch          *Resources     `json:"batch,omitempty"`
-	Service        *ServiceLimits `json:"service,omitempty"`
-	MaxActiveTasks int64          `json:"max_active_tasks"`
-	MaxBatchSubmit int64          `json:"max_batch_submit"`
-	StorageBytes   int64          `json:"storage_bytes"`
-	MaxUploadBytes int64          `json:"max_upload_bytes"`
-	MaxWaitS       int64          `json:"max_wait_s"`
+	MaxUserCPU      int64          `json:"max_user_cpu,omitempty"`
+	MaxUserMemoryMB int64          `json:"max_user_memory_mb,omitempty"`
+	Call            *Resources     `json:"call,omitempty"`
+	Batch           *Resources     `json:"batch,omitempty"`
+	Service         *ServiceLimits `json:"service,omitempty"`
+	MaxActiveTasks  int64          `json:"max_active_tasks"`
+	MaxBatchSubmit  int64          `json:"max_batch_submit"`
+	StorageBytes    int64          `json:"storage_bytes"`
+	MaxUploadBytes  int64          `json:"max_upload_bytes"`
+	MaxWaitS        int64          `json:"max_wait_s"`
 }
 
 type HostResource struct {
@@ -53,6 +55,13 @@ type HostLoad struct {
 	Load1    float64 `json:"load1"`
 	Load5    float64 `json:"load5"`
 }
+type UserCapacity struct {
+	UsedCPU      int64 `json:"used_cpu"`
+	UsedMemoryMB int64 `json:"used_memory_mb"`
+	FreeCPU      int64 `json:"free_cpu"`
+	FreeMemoryMB int64 `json:"free_memory_mb"`
+}
+
 type Capacity struct {
 	TotalCPU      int64 `json:"total_cpu"`
 	FreeCPU       int64 `json:"free_cpu"`
@@ -62,17 +71,18 @@ type Capacity struct {
 }
 
 type Info struct {
-	HostLoad   *HostLoad      `json:"host_load,omitempty"`
-	Capacity   *Capacity      `json:"capacity,omitempty"`
-	Relays     []RelayInfo    `json:"relays,omitempty"`
-	InstanceID string         `json:"instance_id"`
-	Name       string         `json:"name"`
-	Protocol   string         `json:"protocol"`
-	User       string         `json:"user"`
-	Price      StoragePrice   `json:"price"`
-	Limits     Limits         `json:"limits"`
-	Resources  []HostResource `json:"resources"`
-	Features   []string       `json:"features"`
+	HostLoad     *HostLoad      `json:"host_load,omitempty"`
+	UserCapacity *UserCapacity  `json:"user_capacity,omitempty"`
+	Capacity     *Capacity      `json:"capacity,omitempty"`
+	Relays       []RelayInfo    `json:"relays,omitempty"`
+	InstanceID   string         `json:"instance_id"`
+	Name         string         `json:"name"`
+	Protocol     string         `json:"protocol"`
+	User         string         `json:"user"`
+	Price        StoragePrice   `json:"price"`
+	Limits       Limits         `json:"limits"`
+	Resources    []HostResource `json:"resources"`
+	Features     []string       `json:"features"`
 }
 
 type KindRequest struct{ Kind string }
@@ -125,7 +135,20 @@ type Quote struct {
 }
 
 type UsageRequest struct{ Since *time.Time }
+type BudgetUsage struct {
+	Unit          string    `json:"unit"`
+	Balance       float64   `json:"balance"`
+	PostedBalance float64   `json:"posted_balance"`
+	RunningCost   float64   `json:"running_cost"`
+	Cap           float64   `json:"cap"`
+	RefillAmount  float64   `json:"refill_amount"`
+	RefillPeriodS int64     `json:"refill_period_s"`
+	NextRefillAt  time.Time `json:"next_refill_at"`
+	InDebt        bool      `json:"in_debt"`
+	CanSubmit     bool      `json:"can_submit"`
+}
 type Usage struct {
+	Budget  *BudgetUsage `json:"budget,omitempty"`
 	Storage StorageUsage `json:"storage"`
 	Cost    Cost         `json:"cost"`
 	Tasks   TaskCounts   `json:"tasks"`

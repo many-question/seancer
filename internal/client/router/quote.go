@@ -99,7 +99,7 @@ func pressure(a, b proto.Info) float64 {
 	if x, y := a.HostLoad, b.HostLoad; x != nil && y != nil && x.CPUCount > 0 && y.CPUCount > 0 {
 		score = x.Load1 / float64(x.CPUCount)
 	}
-	if x, y := a.Capacity, b.Capacity; x != nil && y != nil {
+	if x, y := effectiveCapacity(a), effectiveCapacity(b); x != nil && y != nil {
 		if x.TotalCPU > 0 && y.TotalCPU > 0 {
 			score = max(score, 1-float64(x.FreeCPU)/float64(x.TotalCPU))
 		}

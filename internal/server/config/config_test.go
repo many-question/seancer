@@ -19,6 +19,10 @@ func TestConfig(t *testing.T) {
 		{"[limits.call]\nmemory_mb=-1", false}, {"[price]\nstorage_per_gb_min=nan", false},
 		{"[price]\ncpu_per_core_min=-1", false}, {"[kinds]\nenable_builtin_echo=false", false},
 		{"[limits]\nunknown=1", false},
+		{"[budget]\ncap=1\nrefill_period_s=1", false},
+		{"[budget]\ncap=1\nrefill_period_s=1\nrefill_amount=nan", false},
+		{"[budget]\ncap=inf", false},
+		{"[limits]\nmax_user_cpu=-1", false}, {"[limits]\nmax_user_memory_mb=-1", false},
 	} {
 		if err := os.WriteFile(path, []byte("[server]\nlisten='localhost:8888'\ndata_root='data'\n"+tc.extra), 0600); err != nil {
 			t.Fatal(err)

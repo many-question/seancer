@@ -316,6 +316,10 @@ Optimization loops, comparative experiments, and similar scenarios require relat
 
 ### 4.6 Placement Explanation
 
+Inspect optional `budget.balance` from `seancer usage` to check available compute credits on each node. When non-positive, `plan` and `run` (including `call` and `--spread`) exclude that candidate with `over_limit`. Already-submitted tasks stay queued on their original node and are never migrated or killed due to debt; check `next_refill_at` and `refill_amount` to estimate recovery (negative balances may require multiple refill periods).
+
+`user_capacity` in `seancer servers` reports your current concurrent reservations and remaining headroom across all three modes. Both slot counts (`total_slots` / `free_slots`) and `--spread` projected pressure are bounded by the tighter of your user limit and node capacity; batch submissions may run across multiple waves.
+
 Every submission output includes `placement`, recording which server was selected, the actual resource specification adopted, and why it was chosen. `seancer explain <handle>` displays the same information afterward.
 
 ```json

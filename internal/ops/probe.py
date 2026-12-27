@@ -41,8 +41,11 @@ def users():
     if sqlite3.sqlite_version_info < (3, 37):
         db.execute("PRAGMA writable_schema=ON")
     db.row_factory = sqlite3.Row
-    rows = db.execute("""
-        SELECT u.username, u.disabled, u.quota_bytes, u.created_at,
+    columns = {row[1] for row in db.execute("PRAGMA table_info(users)")}
+    limits = ", ".join("u." + col if col in columns else "NULL AS " + col
+                       for col in ("max_cpu", "max_memory_mb"))
+    rows = db.execute(f"""
+        SELECT {limits}, u.username, u.disabled, u.quota_bytes, u.created_at,
                count(k.key_id) AS active_keys
         FROM users u LEFT JOIN api_keys k ON u.user_id=k.user_id AND k.revoked_at IS NULL
         GROUP BY u.user_id ORDER BY u.username""")

@@ -158,6 +158,9 @@ func (a *Admission) writeTerminal(tx *sql.Tx, uid, id string, mode proto.Mode, s
  WHERE task_id=? AND seg_start_at=? RETURNING cost`, store.Stamp(until), run, run, id, *resumed).Scan(&cost); err != nil {
 			return "", err
 		}
+		if err = a.db.PostComputeCost(tx, uid, cost, now); err != nil {
+			return "", err
+		}
 	}
 	refund = refund && started == nil && end.canceled
 	if refund {

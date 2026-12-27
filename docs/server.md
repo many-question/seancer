@@ -132,6 +132,9 @@ The server strictly moves all unbounded slow I/O (recursive hard-linking, snapsh
 | `user_id` | `TEXT` | `PRIMARY KEY` (internal immutable ID, e.g., `usr_01...`) |
 | `username` | `TEXT NOT NULL` | `UNIQUE`, corresponding to `user` returned by `GET /v1/info` |
 | `disabled` | `INTEGER NOT NULL` | `0` active, `1` disabled (when disabled, all requests return `401 unauthorized`) |
+| `credit_balance`, `credit_settled_at` | `REAL`, `TEXT` nullable | Posted compute credit balance and last whole-period refill boundary; initialized to the user's effective cap after startup recovery when budgets are first enabled |
+| `credit_cap`, `credit_refill_amount`, `credit_refill_period_s` | `REAL`, `REAL`, `INTEGER` nullable | Per-user overrides for refill cap, fixed refill amount, and refill period in seconds; `NULL` inherits node defaults |
+| `max_cpu`, `max_memory_mb` | `INTEGER NULL` | Per-user aggregate concurrent reservation cap across all modes (`NULL` inherits node default, `0` unlimited). Lowering limits never kills running tasks; queued tasks exceeding the lowered cap remain queued and are skipped until limits allow them to resume FIFO |
 | `quota_bytes` | `BIGINT NULL` | Per-user storage quota; falls back to global `limits.storage_bytes` when `NULL` |
 | `event_last_seq` | `BIGINT NOT NULL` | Default `0`. Highest allocated event sequence number for this user; strictly monotonic and never decreases |
 | `event_min_seq` | `BIGINT NOT NULL` | Default `1`. Lower bound of currently retained event sequence numbers (equal to `max_purged_seq + 1`), enabling O(1) `gap` detection |
@@ -653,6 +656,14 @@ When running an iterative optimization driver in `batch` mode (a parent task tha
 
 ---
 
+### 8.4 Per-Node Overdraftable Compute Wallet
+
+Enabled when both `[budget].cap` and `[budget].refill_period_s` are positive (requiring `refill_amount > 0`; minimum configured monetary precision `0.000001`). Each user tracks an independent refill clock starting full at creation; when budgets are first enabled on an existing database, startup recovery finishes before uninitialized wallets are seeded.
+
+- Reads, admin adjustments, and terminal settlements advance only complete elapsed periods. Automatic refills stop at `cap`; balances already above `cap` (from admin top-ups) advance the period boundary without clawing back excess credit. Reads evaluate lazily without writing, whereas adjustments and terminal settlements persist the updated boundary.
+- Available balance equals posted balance (after elapsed refills) minus the live compute cost of all active running segments. Periodic heartbeats update `compute_ledger` only; wallets are debited once per closed segment inside the terminal transaction (or at `last_heartbeat_at` during crash recovery). Storage costs remain tracked independently.
+- When available balance is non-positive (`balance <= 0`), new quotes and submissions return `503 busy` (idempotent replays remain allowed) and queued/newly-unblocked `after` tasks pause before dispatch while running tasks continue uninterrupted. Both queue scanning and claim transactions check balance, and the existing 2-second patrol automatically wakes scheduling after periodic refills or out-of-process admin top-ups.
+
 ## 9. Server Restart, Failure Recovery, and Background Cleanup
 
 ### 9.1 Startup Recovery Order (Replay FS Log First, Then Verify Tasks and Clean Trash)
@@ -708,6 +719,12 @@ db_path = "/var/lib/seancer/db/seancer.sqlite3"
 db_synchronous = "FULL"                      # Default FULL (power-loss durability for idempotency/state); NORMAL for test only
 billing_cycle = "monthly_utc"                # Default cost accounting cycle for GET /v1/usage
 
+# Optional per-user periodic-refill compute wallet (disabled by default)
+# [budget]
+# cap = 1000.0
+# refill_amount = 100.0
+# refill_period_s = 3600
+
 [price]
 unit = "CNY"
 storage_per_gb_min = 0.00004                 # Storage unit price per GiB per minute
@@ -720,6 +737,8 @@ max_tasks_per_quote = 200                    # Maximum task invocations allowed 
 implicit_max_tasks = 20                      # Max invocations on equivalent quotes generated for direct submissions
 
 [limits]
+max_user_cpu = 0                             # Per-user aggregate concurrent CPU cap across all modes (0 = unlimited)
+max_user_memory_mb = 0                       # Per-user aggregate concurrent memory cap in MiB across all modes (0 = unlimited)
 max_active_tasks = 2000                      # Maximum non-terminal tasks per user
 max_batch_submit = 100                       # Maximum subtasks per POST /v1/tasks/batch
 storage_bytes = 1099511627776                # Default per-user storage quota (1 TiB)
@@ -791,6 +810,10 @@ The v1 protocol adds no HTTP endpoints for account or key management. All admini
 | `seancerd admin user disable <username>` / `enable <username>` | Immediately disables or re-enables a user (when disabled, all long-lived Keys and active `SEANCER_TOKEN` credentials return `401`; optional `--cancel-tasks` simultaneously stops non-terminal tasks) |
 | `seancerd admin key create <username> [--desc "workstation-1"]` | Generates a high-entropy API Key; **plaintext is printed once to terminal stdout**, while the database persists only the 8-character prefix and SHA-256 hash |
 | `seancerd admin key revoke <key_id_or_prefix>` / `key list <username>` | Revokes or lists a user's API Keys (never echoes plaintext) |
+| `seancerd admin user credit <username> <add\|sub\|set> <amount>` | Adds to, subtracts from, or sets real-time available compute credit while preserving the refill period anchor |
+| `seancerd admin user budget <username> [--cap N] [--refill-amount N] [--period-s N]` | Settles elapsed periods under the old policy, then updates specified budget fields (`default` inherits node config) |
+| `seancerd admin user show <username>` | Outputs JSON with raw per-user overrides and effective limits/wallet values |
+| `seancerd admin user limits <username> [--cpu N] [--memory-mb N]` | Updates only specified concurrent cap dimensions (`0` = unlimited, `default` = inherit node config) |
 | `seancerd admin quota set <username> <size \| default>` | Adjusts a single user's storage quota (seals prior storage ledger first; immediately applies to subsequent uploads, submissions, and runtime/terminal quota checks, and is reflected in that user's `GET /v1/info` and `GET /v1/usage`) |
 | `seancerd admin status` | Outputs `instance_id`, database WAL and `pending_fs_ops` status, isolation profile self-check results, physical free disk space, current queued/running task breakdown, and background `trash` reclamation queue depth |
 

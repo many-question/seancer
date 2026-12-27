@@ -19,6 +19,8 @@ func (m *Manager) handler(origin, key string, _ ...string) http.Handler {
 	mux := http.NewServeMux()
 	for pattern, action := range map[string]string{
 		"GET /api/fleet": "status", "GET /api/pdks": "pdk list", "GET /api/logs/{node}": "logs",
+		"POST /api/users/{user}/credit": "user credit", "POST /api/users/{user}/budget": "user budget",
+		"GET /api/users/{user}": "user show", "POST /api/users/{user}/limits": "user limits",
 		"GET /api/users": "user list", "POST /api/users": "user create",
 		"POST /api/users/{user}/state": "user state", "POST /api/users/{user}/quota": "quota set",
 		"GET /api/users/{user}/keys": "key list", "POST /api/users/{user}/keys": "key create",

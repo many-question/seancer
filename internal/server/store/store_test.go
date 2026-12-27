@@ -140,3 +140,44 @@ func TestStartSettlesPreviousRate(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyUserLimits(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "old.sqlite")
+	db, err := Open(ctx, path, 4096, 0)
+	must(t, err)
+	uid, err := db.CreateUser(ctx, "alice", nil, nil)
+	must(t, err)
+	key, err := db.CreateKey(ctx, "alice", "")
+	must(t, err)
+	must(t, db.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec("ALTER TABLE users DROP COLUMN max_cpu;ALTER TABLE users DROP COLUMN max_memory_mb;ALTER TABLE users DROP COLUMN credit_balance;ALTER TABLE users DROP COLUMN credit_settled_at;ALTER TABLE users DROP COLUMN credit_cap;ALTER TABLE users DROP COLUMN credit_refill_amount;ALTER TABLE users DROP COLUMN credit_refill_period_s")
+		return err
+	}))
+	db.Close()
+	db, err = Open(ctx, path, 4096, 0)
+	must(t, err)
+	defer db.Close()
+	u, err := db.Authenticate(ctx, key)
+	must(t, err)
+	var balance *float64
+	must(t, db.ReadDB().QueryRow("SELECT credit_balance FROM users WHERE user_id=?", uid).Scan(&balance))
+	if balance != nil {
+		t.Fatal(balance)
+	}
+	if u.ID != uid {
+		t.Fatal(u)
+	}
+	check := func(cpu, mem int64) {
+		got, err := db.UserLimits(ctx, uid, UserLimits{4, 512})
+		must(t, err)
+		if got != (UserLimits{cpu, mem}) {
+			t.Fatal(got)
+		}
+	}
+	check(4, 512)
+	must(t, db.UpdateLimits(ctx, "alice", map[string]*int64{"cpu": new(int64(0)), "memory-mb": new(int64(128))}))
+	check(0, 128)
+	must(t, db.UpdateLimits(ctx, "alice", map[string]*int64{"cpu": nil}))
+	check(4, 128)
+}

@@ -24,6 +24,14 @@ import (
 
 const readySQL = `is_deleted=0 AND state='queued' AND unsatisfied_deps=0 AND dispatch_state='none'`
 
+// Filter permanently oversized tasks before selecting each user's FIFO head.
+const eligibleSQL = `SELECT task_seq,user_id,task_id,cpu,memory_mb,
+ coalesce(max_cpu,?1) AS cpu_limit,coalesce(max_memory_mb,?2) AS mem_limit
+ FROM tasks JOIN users USING(user_id) WHERE ` + readySQL + `
+ AND (coalesce(max_cpu,?1)=0 OR cpu<=coalesce(max_cpu,?1))
+ AND (coalesce(max_memory_mb,?2)=0 OR memory_mb<=coalesce(max_memory_mb,?2))
+ AND NOT EXISTS(SELECT 1 FROM pending_fs_ops p WHERE p.user_id=tasks.user_id)`
+
 func (a *Admission) Start(b backend.Backend) {
 	a.backend = b
 	a.wake = make(chan struct{}, 1)
@@ -85,26 +93,58 @@ func (a *Admission) schedule() {
 // Consider only each user's FIFO head. Start after the last served user,
 // wrapping once and skipping users whose head does not fit.
 func (a *Admission) next(last string) (string, string, error) {
-	rows, err := a.db.ReadDB().Query(`SELECT user_id,task_id,cpu,memory_mb FROM tasks WHERE task_seq IN
- (SELECT min(task_seq) FROM tasks WHERE `+readySQL+` GROUP BY user_id)
- AND NOT EXISTS (SELECT 1 FROM pending_fs_ops p WHERE p.user_id=tasks.user_id)
- ORDER BY user_id<=?,user_id`, last)
+	var uid, id string
+	var slot *Reservation
+	err := a.db.ReadTx(context.Background(), func(tx *sql.Tx) error {
+		var err error
+		id, err = a.readyHead(tx, last, func(user string, r proto.Resources, limits store.UserLimits) bool {
+			uid = user
+			slot = a.Ledger.Reserve(user, proto.Batch, r, limits)
+			return slot != nil
+		})
+		return err
+	})
+	if slot != nil {
+		if err != nil {
+			slot.Release()
+		} else {
+			a.slots.Store(id, slot)
+		}
+	}
+	return uid, id, err
+}
+
+// Both Quote and next invoke readyHead from read snapshots so any ledger
+// check preserves the read-only -> ledger ordering and never runs in a writer.
+func (a *Admission) readyHead(tx *sql.Tx, last string, take func(string, proto.Resources, store.UserLimits) bool) (string, error) {
+	now := store.Now()
+	rows, err := tx.Query(`WITH eligible AS (`+eligibleSQL+`)
+ SELECT user_id,task_id,cpu,memory_mb,cpu_limit,mem_limit FROM eligible
+ WHERE task_seq IN (SELECT min(task_seq) FROM eligible GROUP BY user_id)
+ ORDER BY user_id<=?3,user_id`, a.c.Limits.MaxUserCPU, a.c.Limits.MaxUserMemoryMB, last)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var uid, id string
 		var r proto.Resources
-		if err = rows.Scan(&uid, &id, &r.CPU, &r.MemoryMB); err != nil {
-			return "", "", err
+		var limits store.UserLimits
+		if err = rows.Scan(&uid, &id, &r.CPU, &r.MemoryMB, &limits.CPU, &limits.MemoryMB); err != nil {
+			return "", err
 		}
-		if slot := a.Ledger.Reserve(uid, proto.Batch, r); slot != nil {
-			a.slots.Store(id, slot)
-			return uid, id, nil
+		b, err := a.db.Wallet(tx, uid, now)
+		if err != nil {
+			return "", err
+		}
+		if b != nil && !b.CanSubmit {
+			continue
+		}
+		if take == nil || take(uid, r, limits) {
+			return id, nil
 		}
 	}
-	return "", "", rows.Err()
+	return "", rows.Err()
 }
 func (a *Admission) dispatch(uid, id string) {
 	ctx := context.Background()
@@ -112,13 +152,17 @@ func (a *Admission) dispatch(uid, id string) {
 	d, err := idgen.Dispatch()
 	if err == nil {
 		err = a.db.WriteTx(ctx, func(tx *sql.Tx) error {
+			if err := a.checkCredit(tx, uid, store.Now()); err != nil {
+				return err
+			}
 			return tx.QueryRow("UPDATE tasks SET dispatch_state='dispatching',dispatch_id=? WHERE task_id=? AND "+readySQL+" RETURNING task_id", d, id).Scan(&id)
 		})
 	}
 	if err != nil {
 		unlock()
 		a.free(id)
-		if !errors.Is(err, sql.ErrNoRows) {
+		var rejection *Rejection
+		if !errors.Is(err, sql.ErrNoRows) && !errors.As(err, &rejection) {
 			log.Printf("claim %s: %v", id, err)
 		}
 		return

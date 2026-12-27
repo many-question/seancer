@@ -77,6 +77,10 @@ func value(v *string) string {
 func exceeds(v, max int64) bool { return max > 0 && v > max }
 
 func (c *Candidate) filter(ctx context.Context, r *Router, j *job) error {
+	if b := c.usage.Budget; b != nil && b.Balance <= 0 {
+		c.exclude("over_limit", "compute budget exhausted until at least "+b.NextRefillAt.String())
+		return nil
+	}
 	l := c.info.Limits
 	if j.req.Tasks != nil && exceeds(int64(len(j.names)), l.MaxBatchSubmit) || exceeds(int64(len(j.names)), l.MaxActiveTasks) {
 		c.exclude("over_limit", "task count")
@@ -173,7 +177,7 @@ func (c *Candidate) filter(ctx context.Context, r *Router, j *job) error {
 		}
 		if n == j.names[0] {
 			c.Resources = *res
-			if cap := c.info.Capacity; cap != nil {
+			if cap := effectiveCapacity(c.info); cap != nil {
 				c.TotalSlots = new(min(cap.TotalCPU/res.CPU, cap.TotalMemoryMB/res.MemoryMB))
 				c.FreeSlots = new(min(cap.FreeCPU/res.CPU, cap.FreeMemoryMB/res.MemoryMB))
 			}
@@ -482,6 +486,22 @@ func (r *Router) inputs(ctx context.Context, j *job, c *Candidate, servers map[s
 		c.Tasks[n] = t
 	}
 	return nil
+}
+
+func effectiveCapacity(info proto.Info) *proto.Capacity {
+	if info.Capacity == nil || info.UserCapacity == nil {
+		return info.Capacity
+	}
+	cap := *info.Capacity
+	if n := info.Limits.MaxUserCPU; n > 0 {
+		cap.TotalCPU = min(n, cap.TotalCPU)
+	}
+	if n := info.Limits.MaxUserMemoryMB; n > 0 {
+		cap.TotalMemoryMB = min(n, cap.TotalMemoryMB)
+	}
+	cap.FreeCPU = min(cap.FreeCPU, info.UserCapacity.FreeCPU)
+	cap.FreeMemoryMB = min(cap.FreeMemoryMB, info.UserCapacity.FreeMemoryMB)
+	return &cap
 }
 
 func (c *Candidate) storageFits() bool {

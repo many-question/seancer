@@ -64,14 +64,18 @@ func (a *Admission) read(ctx context.Context, uid, id string) (proto.Task, error
 	return scanTask(a.db.ReadDB().QueryRowContext(ctx, taskSelect+" WHERE user_id=? AND task_id=? AND is_deleted=0", uid, id))
 }
 
-func scanTask(row interface{ Scan(...any) error }) (proto.Task, error) {
+type taskRow interface{ Scan(...any) error }
+
+func scanTask(row taskRow) (proto.Task, error) { return scanWithCredit(row, nil) }
+func scanWithCredit(row taskRow, b *proto.BudgetUsage) (proto.Task, error) {
+	var unsatisfied int64
 	var t proto.Task
 	var inputs, after, labels, quote, created string
 	var params, result, started, resumed, ended *string
 	var queued, run float64
 	err := row.Scan(
 		&t.ID, &t.Version, &t.Kind, &t.KindVersion, &t.Mode, &t.State, &t.Message, &t.Dir, &t.Log, &inputs, &params, &t.Resources.CPU, &t.Resources.MemoryMB, &t.Resources.MaxRuntimeS,
-		&after, &labels, &t.Parent, &created, &started, &resumed, &ended, &quote, &queued, &run, &t.Usage.Cost, &t.Usage.CPUS, &t.Usage.PeakMemoryMB, &result)
+		&after, &labels, &t.Parent, &created, &started, &resumed, &ended, &quote, &queued, &run, &t.Usage.Cost, &t.Usage.CPUS, &t.Usage.PeakMemoryMB, &result, &unsatisfied)
 	if err != nil {
 		return t, err
 	}
@@ -107,6 +111,9 @@ func scanTask(row interface{ Scan(...any) error }) (proto.Task, error) {
 	}
 	now := store.Now()
 	if t.State == proto.Queued {
+		if unsatisfied == 0 && b != nil && !b.CanSubmit {
+			t.Message = new(creditMessage(b))
+		}
 		queued = max(0, now.Sub(t.CreatedAt).Seconds()-run)
 	}
 	if t.State == proto.Running && last != nil {
@@ -145,4 +152,4 @@ func (a *Admission) replay(ctx context.Context, uid, id string, unlock func()) (
 
 const taskSelect = `SELECT task_id,version,kind,kind_version,mode,state,message,dir,log,inputs_json,params_json,
  cpu,memory_mb,max_runtime_s,after_json,labels_json,parent_task_id,created_at,started_at,last_resumed_at,ended_at,quote_snapshot_json,
- acc_queued_s,acc_run_s,cost,cpu_s,peak_memory_mb,result_json FROM tasks`
+ acc_queued_s,acc_run_s,cost,cpu_s,peak_memory_mb,result_json,unsatisfied_deps FROM tasks`

@@ -15,6 +15,9 @@ import (
 const usage = `seancer-ops [--fleet PATH] [--json] COMMAND
   status | pdk list [--node NODE]
   service status [--node NODE | --all]
+  user credit USER add|sub|set AMOUNT [--node NODE]
+  user budget USER [--cap N|default] [--refill-amount N|default] [--period-s N|default] [--node NODE]
+  user show USER | user limits USER [--cpu N|default] [--memory-mb N|default] [--node NODE]
   user list | user create USER [--quota SIZE] | user enable|disable USER [--node NODE]
   key list USER | key create USER [--desc TEXT] | key revoke ID_OR_PREFIX [--node NODE]
   quota set USER SIZE_OR_DEFAULT [--node NODE | --all]
@@ -33,7 +36,7 @@ type invocation struct {
 func parse(args []string) (invocation, error) {
 	var c invocation
 	var pos []string
-	values := map[string]*string{"fleet": &c.file, "node": &c.Node, "quota": &c.Quota, "desc": &c.Desc, "listen": &c.listen}
+	values := map[string]*string{"cap": &c.Cap, "refill-amount": &c.Refill, "period-s": &c.Period, "cpu": &c.CPU, "memory-mb": &c.MemoryMB, "fleet": &c.file, "node": &c.Node, "quota": &c.Quota, "desc": &c.Desc, "listen": &c.listen}
 	flags := map[string]*bool{"all": &c.All, "force": &c.Force, "restart": &c.Restart, "with-manifest": &c.WithManifest, "panel": &c.panel, "exit-on-stdin-eof": &c.eof}
 	seen := map[string]bool{}
 	for len(args) > 0 {
@@ -117,12 +120,24 @@ func parse(args []string) (invocation, error) {
 		c.User, c.Quota = pos[0], pos[1]
 		pos = nil
 		allowed += " all"
-	case "user create", "user enable", "user disable", "key list", "key create", "key revoke":
+	case "user credit":
+		if len(pos) != 3 {
+			return c, errors.New(usage)
+		}
+		c.User, c.Op, c.Amount = pos[0], pos[1], pos[2]
+		pos = nil
+	case "user budget", "user limits", "user show", "user create", "user enable", "user disable", "key list", "key create", "key revoke":
 		if len(pos) != 1 {
 			return c, errors.New(usage)
 		}
 		c.User = pos[0]
 		pos = nil
+		if c.action == "user budget" {
+			allowed += " cap refill-amount period-s"
+		}
+		if c.action == "user limits" {
+			allowed += " cpu memory-mb"
+		}
 		if c.action == "user create" {
 			allowed += " quota"
 		}

@@ -86,6 +86,9 @@ func (r *fake) Run(ctx context.Context, host, script string) ([]byte, error) {
 	if strings.Contains(script, "'key' 'list'") {
 		return []byte(`key_1 abcdef12 "two words" 2026-01-01 active`), nil
 	}
+	if strings.Contains(script, "'user' 'show'") {
+		return []byte(`{"effective":{"max_cpu":4}}`), nil
+	}
 	if strings.Contains(script, "'admin'") {
 		return []byte(statusLine), nil
 	}
@@ -270,6 +273,15 @@ func TestCLI(t *testing.T) {
 	}
 	run(0, false, "user", "create", "alice", "--quota", "10GiB")
 	run(0, false, "user", "enable", "alice")
+	run(0, false, "user", "credit", "alice", "set", "-2.5")
+	run(0, false, "user", "budget", "alice", "--cap", "default", "--refill-amount", "2", "--period-s", "100")
+	run(2, false, "user", "credit", "alice", "add", "NaN")
+	run(2, false, "user", "budget", "alice", "--period-s", "0")
+	run(0, false, "user", "limits", "alice", "--cpu", "0", "--memory-mb", "default")
+	if !strings.Contains(run(0, false, "user", "show", "alice"), "max_cpu") {
+		t.Fatal("missing limits")
+	}
+	run(2, false, "user", "limits", "alice", "--cpu", "-1")
 	run(0, false, "user", "disable", "alice")
 	run(0, false, "key", "revoke", "abcdef12")
 	run(0, false, "quota", "set", "alice", "default", "--all")

@@ -23,7 +23,16 @@ func (r Resource) wire() *proto.Resources {
 	return &proto.Resources{CPU: r.CPU, MemoryMB: r.MemoryMB, MaxRuntimeS: r.MaxRuntimeS}
 }
 
+type Budget struct {
+	Cap           float64 `toml:"cap"`
+	RefillAmount  float64 `toml:"refill_amount"`
+	RefillPeriodS int64   `toml:"refill_period_s"`
+}
+
+func (b Budget) Enabled() bool { return b.Cap > 0 && b.RefillPeriodS > 0 }
+
 type Config struct {
+	Budget  Budget
 	Relays  []Relay
 	Gateway Gateway
 	Server  struct {
@@ -46,8 +55,10 @@ type Config struct {
 		Implicit int64 `toml:"implicit_max_tasks"`
 	}
 	Limits struct {
-		Call, Batch Resource
-		Service     struct {
+		MaxUserCPU      int64 `toml:"max_user_cpu"`
+		MaxUserMemoryMB int64 `toml:"max_user_memory_mb"`
+		Call, Batch     Resource
+		Service         struct {
 			Resource
 			MaxPerUser int64 `toml:"max_per_user"`
 		}
@@ -153,6 +164,15 @@ func (c Config) validate() error {
 	if !c.Kinds.Echo {
 		return errors.New("builtin echo is required")
 	}
+	bgt := c.Budget
+	if bgt.RefillPeriodS < 0 || bgt.RefillPeriodS > math.MaxInt64/1000000000 || bgt.Enabled() && bgt.RefillAmount == 0 {
+		return errors.New("invalid budget period or refill amount")
+	}
+	for _, n := range []float64{bgt.Cap, bgt.RefillAmount} {
+		if n < 0 || math.IsNaN(n) || math.IsInf(n, 0) || n > 0 && n < 1e-6 {
+			return errors.New("invalid budget amount (minimum 0.000001)")
+		}
+	}
 	if c.Price.Unit == "" {
 		return errors.New("missing price unit")
 	}
@@ -162,6 +182,9 @@ func (c Config) validate() error {
 		}
 	}
 	l, r, q := c.Limits, c.Retention, c.Quotes
+	if l.MaxUserCPU < 0 || l.MaxUserMemoryMB < 0 {
+		return errors.New("user limits must be non-negative")
+	}
 	if min(l.Active, l.Submit, l.Storage, l.Upload, l.Wait, l.Service.MaxPerUser, b.CPU, b.Memory, b.Grace, r.Events, r.MaxEvents, r.Cache, r.Unpack, r.Files, q.TTL, q.Implicit, q.Max) <= 0 || r.Call < 86400 {
 		return errors.New("limits must be positive and call retention at least 86400s")
 	}

@@ -48,7 +48,7 @@ func TestOpsUI(t *testing.T) {
 			t.Fatal(endpoint, body)
 		}
 	}
-	for endpoint, payload := range map[string]string{"users": `{"user":"alice","quota":"1GiB"}`, "users/alice/state": `{"enabled":false}`, "users/alice/quota": `{"quota":"default"}`, "users/alice/keys": `{"desc":"test"}`, "keys/abcdef12/revoke": `{}`, "service/start": `{"node":"entry"}`, "service/restart": `{"all":true}`, "service/stop": `{"node":"worker-a"}`} {
+	for endpoint, payload := range map[string]string{"users": `{"user":"alice","quota":"1GiB"}`, "users/alice/state": `{"enabled":false}`, "users/alice/credit": `{"op":"add","amount":"12"}`, "users/alice/budget": `{"cap":"default"}`, "users/alice/quota": `{"quota":"default"}`, "users/alice/keys": `{"desc":"test"}`, "keys/abcdef12/revoke": `{}`, "service/start": `{"node":"entry"}`, "service/restart": `{"all":true}`, "service/stop": `{"node":"worker-a"}`} {
 		body := call("POST", endpoint, "session", "http://localhost:1234", payload, 200)
 		if !strings.Contains(body, `"ok":true`) || strings.Contains(body, `"token"`) != (endpoint == "users/alice/keys") {
 			t.Fatal(endpoint, body)

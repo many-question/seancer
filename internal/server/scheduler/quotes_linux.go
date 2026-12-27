@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/many-question/seancer/internal/idgen"
@@ -53,6 +54,30 @@ func decode(raw []byte, v any) error {
 	return nil
 }
 
+func (a *Admission) UserLimits(ctx context.Context, uid string) (store.UserLimits, error) {
+	return a.db.UserLimits(ctx, uid, store.UserLimits{CPU: a.c.Limits.MaxUserCPU, MemoryMB: a.c.Limits.MaxUserMemoryMB})
+}
+func checkLimits(l store.UserLimits, r proto.Resources) error {
+	if l.CPU > 0 && r.CPU > l.CPU || l.MemoryMB > 0 && r.MemoryMB > l.MemoryMB {
+		return reject(proto.Unsupported, "resources exceed user limits")
+	}
+	return nil
+}
+
+func creditMessage(b *proto.BudgetUsage) string {
+	return fmt.Sprintf("waiting for compute credit: balance %.6f %s, next refill %.6f at %s", b.Balance, b.Unit, b.RefillAmount, store.Stamp(b.NextRefillAt))
+}
+func (a *Admission) checkCredit(tx *sql.Tx, uid string, now time.Time) error {
+	b, err := a.db.Wallet(tx, uid, now)
+	if err != nil {
+		return err
+	}
+	if b != nil && !b.CanSubmit {
+		return reject(proto.Busy, creditMessage(b))
+	}
+	return nil
+}
+
 const activeSQL = `SELECT count(*) FROM tasks WHERE user_id=? AND state IN ('queued','running') AND is_deleted=0`
 
 func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Quote, error) {
@@ -69,20 +94,43 @@ func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Qu
 		count = min(*r.Count, a.c.Quotes.Max)
 	}
 	q.Kind, q.KindVersion, q.Mode, q.Resources = r.Kind, r.KindVersion, r.Mode, r.Resources
-	q.StartNow = a.Ledger.CanStartNow(uid, r.Mode, r.Resources)
-	err := a.db.WriteTx(ctx, func(tx *sql.Tx) error {
+	limits, err := a.UserLimits(ctx, uid)
+	if err != nil {
+		return q, err
+	}
+	if err = checkLimits(limits, r.Resources); err != nil {
+		return q, err
+	}
+	q.StartNow = a.Ledger.CanStartNow(uid, r.Mode, r.Resources, limits)
+	if a.db.Budget.Enabled() || q.StartNow && r.Mode == proto.Batch {
+		if err = a.db.ReadTx(ctx, func(tx *sql.Tx) error {
+			if err := a.checkCredit(tx, uid, store.Now()); err != nil {
+				return err
+			}
+			if q.StartNow && r.Mode == proto.Batch {
+				head, err := a.readyHead(tx, "", func(u string, res proto.Resources, l store.UserLimits) bool {
+					return u == uid || a.Ledger.CanStartNow(u, proto.Batch, res, l)
+				})
+				q.StartNow = head == ""
+				return err
+			}
+			return nil
+		}); err != nil {
+			return q, err
+		}
+	}
+	err = a.db.WriteTx(ctx, func(tx *sql.Tx) error {
+		now := store.Now()
+		if err := a.checkCredit(tx, uid, now); err != nil {
+			return err
+		}
 		var n int64
 		if err := tx.QueryRow(activeSQL, uid).Scan(&n); err != nil {
 			return err
 		}
 		q.StartNow = q.StartNow && n < a.c.Limits.Active
-		if q.StartNow && r.Mode == proto.Batch {
-			if err := tx.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM tasks WHERE " + readySQL + ")").Scan(&q.StartNow); err != nil {
-				return err
-			}
-		}
 		var err error
-		q.QuoteSnapshot, err = a.issue(tx, uid, r.TaskRequest, count, 0, store.Now())
+		q.QuoteSnapshot, err = a.issue(tx, uid, r.TaskRequest, count, 0, now)
 		return err
 	})
 	return q, err

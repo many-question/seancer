@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/many-question/seancer/internal/server/config"
 	"github.com/many-question/seancer/internal/sqliteutil"
 )
 
@@ -22,6 +23,8 @@ type Store struct {
 	*sqliteutil.Pool
 	InstanceID   string
 	DefaultQuota int64
+	Budget       config.Budget
+	Unit         string
 }
 
 const layout = "2006-01-02T15:04:05.000000Z"
@@ -52,6 +55,9 @@ func Open(ctx context.Context, path string, quota int64, price float64) (*Store,
 		if _, err := tx.Exec(schema); err != nil {
 			return err
 		}
+		if err := ensureUserColumns(tx); err != nil {
+			return err
+		}
 		now := Stamp(Now())
 		if _, err := tx.Exec(`INSERT INTO server_meta VALUES ('instance_id',?),('schema_version','1'),
  ('last_heartbeat_at',?),('storage_price_per_gb_min',?),('storage_price_updated_at',?)
@@ -77,6 +83,12 @@ func Open(ctx context.Context, path string, quota int64, price float64) (*Store,
 func (s *Store) Start(ctx context.Context, price float64) error {
 	return s.WriteTx(ctx, func(tx *sql.Tx) error {
 		now := Now()
+		// Recovery has finished. Existing users start full without back-billing.
+		if s.Budget.Enabled() {
+			if _, err := tx.Exec("UPDATE users SET credit_balance=coalesce(credit_cap,?),credit_settled_at=? WHERE credit_balance IS NULL", s.Budget.Cap, Stamp(now)); err != nil {
+				return err
+			}
+		}
 		if err := s.settleAll(tx, now, true); err != nil {
 			return err
 		}
@@ -112,4 +124,41 @@ func (s *Store) Tick(ctx context.Context, settle bool) error {
 		}
 		return heartbeat(tx, now)
 	})
+}
+
+// Keep schema v1 readable by older servers. Only add known nullable columns.
+func ensureUserColumns(tx *sql.Tx) error {
+	rows, err := tx.Query("PRAGMA table_info(users)")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	columns := map[string]bool{}
+	for rows.Next() {
+		var name string
+		var unused any
+		if err = rows.Scan(&unused, &name, &unused, &unused, &unused, &unused); err != nil {
+			return err
+		}
+		columns[name] = true
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for name, def := range map[string]string{
+		"credit_balance":         "REAL",
+		"credit_settled_at":      "TEXT",
+		"credit_cap":             "REAL CHECK(credit_cap > 0)",
+		"credit_refill_amount":   "REAL CHECK(credit_refill_amount > 0)",
+		"credit_refill_period_s": "INTEGER CHECK(credit_refill_period_s > 0)",
+		"max_cpu":                "INTEGER CHECK(max_cpu >= 0)",
+		"max_memory_mb":          "INTEGER CHECK(max_memory_mb >= 0)",
+	} {
+		if !columns[name] {
+			if _, err = tx.Exec("ALTER TABLE users ADD COLUMN " + name + " " + def); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

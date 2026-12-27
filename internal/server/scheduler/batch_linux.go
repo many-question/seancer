@@ -138,13 +138,23 @@ func (a *Admission) Batch(ctx context.Context, uid string, raw []byte) (proto.Ba
 		if err != nil {
 			return out, err
 		}
+		limits, err := a.UserLimits(ctx, uid)
+		if err != nil {
+			return out, err
+		}
 		ids = map[string]string{}
 		local := map[string]bool{}
 		for _, v := range items {
+			if err = checkLimits(limits, v.req.Resources); err != nil {
+				return out, childError(v.name, err)
+			}
 			ids[v.name] = v.id
 			local[v.id] = true
 		}
 		if err = a.db.ReadTx(ctx, func(tx *sql.Tx) error {
+			if err := a.checkCredit(tx, uid, store.Now()); err != nil {
+				return err
+			}
 			for _, v := range items {
 				if _, _, err := relations(tx, uid, v.req, local); err != nil {
 					return childError(v.name, err)

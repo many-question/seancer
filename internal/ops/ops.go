@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +26,13 @@ type Manager struct {
 }
 
 type Options struct {
+	Op           string `json:"op"`
+	Amount       string `json:"amount"`
+	Cap          string `json:"cap"`
+	Refill       string `json:"refill_amount"`
+	Period       string `json:"period_s"`
+	CPU          string `json:"cpu"`
+	MemoryMB     string `json:"memory_mb"`
 	Node         string `json:"node"`
 	All          bool   `json:"all"`
 	User         string `json:"user"`
@@ -60,9 +68,46 @@ func validate(action string, o Options) error {
 		if o.Node == "" || o.Lines < 0 || o.Lines > 10000 {
 			return errors.New("logs requires a node and 1..10000 lines")
 		}
-	case "user create", "user enable", "user disable", "key list", "key create", "key revoke", "quota set":
+	case "user credit", "user budget", "user show", "user limits", "user create", "user enable", "user disable", "key list", "key create", "key revoke", "quota set":
 		if !alias.MatchString(o.User) {
 			return errors.New("invalid user or key identifier")
+		}
+		if action == "user limits" {
+			if o.CPU == "" && o.MemoryMB == "" {
+				return errors.New("expected --cpu or --memory-mb")
+			}
+			for _, v := range []string{o.CPU, o.MemoryMB} {
+				if v != "" && v != "default" {
+					if _, err := strconv.ParseUint(v, 10, 63); err != nil {
+						return errors.New("invalid user limit")
+					}
+				}
+			}
+		}
+		if action == "user credit" {
+			n, err := strconv.ParseFloat(o.Amount, 64)
+			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || o.Op != "set" && (n < 0 || o.Op != "add" && o.Op != "sub") {
+				return errors.New("invalid credit adjustment")
+			}
+		}
+		if action == "user budget" {
+			if o.Cap == "" && o.Refill == "" && o.Period == "" {
+				return errors.New("missing budget options")
+			}
+			for _, v := range []string{o.Cap, o.Refill} {
+				if v == "" || v == "default" {
+					continue
+				}
+				n, err := strconv.ParseFloat(v, 64)
+				if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 1e-6 {
+					return errors.New("invalid budget amount")
+				}
+			}
+			if o.Period != "" && o.Period != "default" {
+				if n, err := strconv.ParseInt(o.Period, 10, 64); err != nil || n <= 0 || n > math.MaxInt64/1000000000 {
+					return errors.New("invalid budget period")
+				}
+			}
 		}
 		if action == "key revoke" && !strings.HasPrefix(o.User, "key_") && len(o.User) != 8 {
 			return errors.New("expected key ID or 8-character prefix")
@@ -189,6 +234,28 @@ func (m *Manager) one(ctx context.Context, n Node, action string, o Options, fil
 		return m.deploy(ctx, n, files, o)
 	}
 	args := append(strings.Fields(action), o.User)
+	if action == "user credit" {
+		args = append(args, o.Op, o.Amount)
+	}
+	if action == "user budget" {
+		if o.Cap != "" {
+			args = append(args, "--cap", o.Cap)
+		}
+		if o.Refill != "" {
+			args = append(args, "--refill-amount", o.Refill)
+		}
+		if o.Period != "" {
+			args = append(args, "--period-s", o.Period)
+		}
+	}
+	if action == "user limits" {
+		if o.CPU != "" {
+			args = append(args, "--cpu", o.CPU)
+		}
+		if o.MemoryMB != "" {
+			args = append(args, "--memory-mb", o.MemoryMB)
+		}
+	}
 	if action == "user create" && o.Quota != "" {
 		args = append(args, "--quota", o.Quota)
 	}
@@ -203,6 +270,12 @@ func (m *Manager) one(ctx context.Context, n Node, action string, o Options, fil
 		return nil, err
 	}
 	switch action {
+	case "user show":
+		var data object
+		if err := json.Unmarshal(out, &data); err != nil {
+			return nil, err
+		}
+		return data, nil
 	case "key list":
 		return parseKeys(string(out))
 	case "key create":

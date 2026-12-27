@@ -6,6 +6,13 @@ CREATE TABLE IF NOT EXISTS users (
  user_id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE,
  disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1)),
  quota_bytes INTEGER CHECK(quota_bytes>0),
+ credit_balance REAL,
+ credit_settled_at TEXT,
+ credit_cap REAL CHECK(credit_cap > 0),
+ credit_refill_amount REAL CHECK(credit_refill_amount > 0),
+ credit_refill_period_s INTEGER CHECK(credit_refill_period_s > 0),
+ max_cpu INTEGER CHECK(max_cpu >= 0),
+ max_memory_mb INTEGER CHECK(max_memory_mb >= 0),
  event_last_seq INTEGER NOT NULL DEFAULT 0, event_min_seq INTEGER NOT NULL DEFAULT 1,
  storage_settled_at TEXT NOT NULL, created_at TEXT NOT NULL
 ) STRICT;

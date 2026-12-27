@@ -51,6 +51,7 @@ type Admission struct {
 }
 
 func New(c config.Config, db *store.Store, f *storage.Files, r *kinds.Registry, e ImmediateExecutor) *Admission {
+	db.Budget, db.Unit = c.Budget, c.Price.Unit
 	cache := f.NewCache(storage.UnpackLimits{Bytes: c.Retention.Unpack, Files: c.Retention.Files})
 	return &Admission{c: c, db: db, files: f, registry: r, executor: e, Ledger: NewLedger(c), cache: cache}
 }
@@ -85,7 +86,13 @@ func (a *Admission) Submit(ctx context.Context, uid string, raw []byte) (proto.T
 		return t, err
 	}
 
-	if err = a.db.ReadTx(ctx, func(tx *sql.Tx) error { _, _, err := relations(tx, uid, r, nil); return err }); err != nil {
+	if err = a.db.ReadTx(ctx, func(tx *sql.Tx) error {
+		if err := a.checkCredit(tx, uid, store.Now()); err != nil {
+			return err
+		}
+		_, _, err := relations(tx, uid, r, nil)
+		return err
+	}); err != nil {
 		return t, err
 	}
 	id, err := idgen.Task()
@@ -190,6 +197,13 @@ func relations(tx *sql.Tx, uid string, r proto.TaskRequest, local map[string]boo
 }
 
 func (a *Admission) admit(ctx context.Context, uid, id, hash string, r proto.TaskRequest) (*Reservation, error) {
+	limits, err := a.UserLimits(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	if err = checkLimits(limits, r.Resources); err != nil {
+		return nil, err
+	}
 	p, err := a.files.PreparePins(ctx, uid, id, r)
 	if err != nil {
 		return nil, err
@@ -203,7 +217,7 @@ func (a *Admission) admit(ctx context.Context, uid, id, hash string, r proto.Tas
 			return nil, err
 		}
 		dispatch = &d
-		slot = a.Ledger.Reserve(uid, r.Mode, r.Resources)
+		slot = a.Ledger.Reserve(uid, r.Mode, r.Resources, limits)
 		if slot == nil {
 			return nil, reject(proto.Busy, "insufficient capacity or service slots")
 		}
@@ -265,6 +279,9 @@ func (a *Admission) admit(ctx context.Context, uid, id, hash string, r proto.Tas
 
 func (a *Admission) capacity(tx *sql.Tx, uid string, n, snapshot int64, now time.Time) error {
 	var err error
+	if err = a.checkCredit(tx, uid, now); err != nil {
+		return err
+	}
 	var active int64
 	if err = tx.QueryRow(activeSQL, uid).Scan(&active); err != nil {
 		return err

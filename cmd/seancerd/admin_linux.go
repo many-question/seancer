@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -30,12 +33,94 @@ func admin(ctx context.Context, c config.Config, db *store.Store, files *storage
 	if len(args) == 1 && args[0] == "status" {
 		return status(ctx, c, db)
 	}
-	usage := errors.New("admin: user create NAME [--quota SIZE] | user enable/disable NAME | key create NAME [--desc TEXT] | key list NAME | key revoke ID_OR_PREFIX | quota set NAME SIZE_OR_DEFAULT | status")
+	usage := errors.New("admin: user credit NAME add|sub|set AMOUNT | user budget NAME [--cap N|default] [--refill-amount N|default] [--period-s N|default] | user show NAME | user limits NAME [--cpu N|default] [--memory-mb N|default] | user create NAME [--quota SIZE] | user enable/disable NAME | key create NAME [--desc TEXT] | key list NAME | key revoke ID_OR_PREFIX | quota set NAME SIZE_OR_DEFAULT | status")
 	if len(args) < 3 {
 		return usage
 	}
 	name := args[2]
 	switch args[0] + " " + args[1] {
+	case "user show":
+		if len(args) != 3 {
+			return usage
+		}
+		var uid string
+		var cpu, mem *int64
+		if err := db.ReadDB().QueryRowContext(ctx, "SELECT user_id,max_cpu,max_memory_mb FROM users WHERE username=?", name).Scan(&uid, &cpu, &mem); err != nil {
+			return err
+		}
+		effective, err := db.UserLimits(ctx, uid, store.UserLimits{CPU: c.Limits.MaxUserCPU, MemoryMB: c.Limits.MaxUserMemoryMB})
+		if err != nil {
+			return err
+		}
+		result := map[string]any{"username": name, "max_cpu": cpu, "max_memory_mb": mem, "effective": effective}
+		if db.Budget.Enabled() {
+			if err := db.ReadTx(ctx, func(tx *sql.Tx) error {
+				b, err := db.Wallet(tx, uid, store.Now())
+				result["budget"] = b
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	case "user credit":
+		if len(args) != 5 {
+			return usage
+		}
+		amount, err := strconv.ParseFloat(args[4], 64)
+		if err != nil {
+			return err
+		}
+		return db.AdjustCredit(ctx, name, args[3], amount)
+	case "user budget":
+		fields := map[string]any{}
+		for i := 3; i < len(args); i += 2 {
+			if i+1 >= len(args) || args[i] != "--cap" && args[i] != "--refill-amount" && args[i] != "--period-s" {
+				return usage
+			}
+			key, value := args[i][2:], args[i+1]
+			if _, ok := fields[key]; ok {
+				return usage
+			}
+			fields[key] = nil
+			if value == "default" {
+				continue
+			}
+			if key == "period-s" {
+				n, err := strconv.ParseInt(value, 10, 64)
+				if err != nil || n <= 0 || n > math.MaxInt64/1000000000 {
+					return errors.New("invalid budget period")
+				}
+				fields[key] = n
+			} else {
+				n, err := strconv.ParseFloat(value, 64)
+				if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 1e-6 {
+					return errors.New("invalid budget amount")
+				}
+				fields[key] = n
+			}
+		}
+		return db.UpdateBudget(ctx, name, fields)
+	case "user limits":
+		fields := map[string]*int64{}
+		for i := 3; i < len(args); i += 2 {
+			if i+1 >= len(args) || args[i] != "--cpu" && args[i] != "--memory-mb" {
+				return usage
+			}
+			key := args[i][2:]
+			if _, ok := fields[key]; ok {
+				return usage
+			}
+			fields[key] = nil
+			if args[i+1] != "default" {
+				n, err := strconv.ParseUint(args[i+1], 10, 63)
+				if err != nil {
+					return err
+				}
+				fields[key] = new(int64(n))
+			}
+		}
+		return db.UpdateLimits(ctx, name, fields)
 	case "user create":
 		var q *int64
 		var err error

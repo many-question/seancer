@@ -556,3 +556,53 @@ func TestSpreadLargestComponentFirst(t *testing.T) {
 		t.Fatal(p.Spread.TaskServers)
 	}
 }
+
+func TestUserSlotsAndSpread(t *testing.T) {
+	r, h, _ := spreadFixture(t, 2)
+	h[0].info.Limits.MaxUserCPU = 2
+	h[0].info.UserCapacity = &proto.UserCapacity{UsedCPU: 1, FreeCPU: 1, FreeMemoryMB: 4096}
+	p, err := r.Plan(t.Context(), workflow(5))
+	check(t, err, 0, "")
+	c := p.Spread.Placements[0].Candidates[0]
+	if *c.TotalSlots != 2 || *c.FreeSlots != 1 {
+		t.Fatal(c)
+	}
+	for _, node := range p.Spread.TaskServers {
+		if node != "bb" {
+			t.Fatal(p)
+		}
+	}
+	r.Config.Servers = r.Config.Servers[:1]
+	_, err = r.Plan(t.Context(), workflow(5))
+	check(t, err, 0, "")
+}
+
+func TestBudgetRouting(t *testing.T) {
+	for _, mode := range []proto.Mode{proto.Batch, proto.Call} {
+		r, a, b := fixture(t)
+		a.usage.Budget = &proto.BudgetUsage{Balance: -1}
+		req := request()
+		req.Task.Mode = mode
+		req.RunID = "budget"
+		if mode == proto.Call {
+			b.submit = func([]byte, int) (int, any) { return 200, success("tsk_call") }
+		}
+		p, err := r.Plan(t.Context(), req)
+		check(t, err, 0, "")
+		if p.Server != "bb" || p.Candidates[0].Excluded != "over_limit" {
+			t.Fatal(p)
+		}
+		_, err = r.Run(t.Context(), req)
+		check(t, err, 0, "")
+		if len(a.bodies) != 0 || len(a.quotes) != 0 || len(b.bodies) != 1 {
+			t.Fatal(mode)
+		}
+	}
+	r, h, _ := spreadFixture(t, 2)
+	h[0].usage.Budget = &proto.BudgetUsage{Balance: 0}
+	_, err := r.Run(t.Context(), workflow(3))
+	check(t, err, 0, "")
+	if len(h[0].bodies) != 0 || len(h[0].quotes) != 0 || len(h[1].bodies) != 1 {
+		t.Fatal("spread to debtor")
+	}
+}

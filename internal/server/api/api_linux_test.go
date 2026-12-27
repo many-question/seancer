@@ -339,3 +339,53 @@ func TestDynamicInfo(t *testing.T) {
 		t.Fatal(info.HostLoad)
 	}
 }
+
+func TestUserCapacity(t *testing.T) {
+	f := setupInterval(t, 50*time.Millisecond)
+	f.exec("UPDATE users SET quota_bytes=1048576")
+	f.exec("UPDATE users SET max_cpu=2,max_memory_mb=256 WHERE username='a'")
+	const small = `{"kind":"echo","resources":{"cpu":1,"memory_mb":128,"max_runtime_s":30}}`
+	big := strings.Replace(small, `"cpu":1`, `"cpu":2`, 1)
+	over := strings.Replace(small, `"cpu":1`, `"cpu":3`, 1)
+	for _, path := range []string{"tasks", "quotes"} {
+		f.request(f.a, "POST", path, over, 422)
+	}
+	var e proto.ErrorResponse
+	must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "tasks/batch", `{"tasks":{"bad":`+over+`}}`, 422)), &e))
+	if e.Error.Task != "bad" {
+		t.Fatal(e)
+	}
+	var first proto.Task
+	must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "tasks", strings.Replace(big, `"kind"`, `"params":{"sleep_s":2},"kind"`, 1), 201)), &first))
+	f.request(f.a, "GET", "tasks/"+first.ID+"?until=started&wait=2", "", 200)
+	var info proto.Info
+	must(t, json.Unmarshal([]byte(f.request(f.a, "GET", "info", "", 200)), &info))
+	if info.UserCapacity == nil || info.UserCapacity.UsedCPU != 2 || info.UserCapacity.FreeCPU != 0 || info.UserCapacity.FreeMemoryMB != 128 || info.Limits.Call.CPU != 2 || info.Limits.Batch.MemoryMB != 256 || info.Capacity.FreeCPU <= 0 {
+		t.Fatal(info)
+	}
+	for _, m := range []string{"service", "call"} {
+		f.request(f.a, "POST", "tasks", strings.Replace(small, `"kind"`, `"mode":"`+m+`","kind"`, 1), 503)
+	}
+	var batch proto.BatchTaskResponse
+	must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "tasks/batch", `{"tasks":{"a":`+big+`,"b":`+small+`}}`, 201)), &batch))
+	f.exec("UPDATE users SET max_cpu=1 WHERE username='a'")
+	var qa, qb proto.Quote
+	must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "quotes", small, 201)), &qa))
+	must(t, json.Unmarshal([]byte(f.request(f.b, "POST", "quotes", small, 201)), &qb))
+	if qa.StartNow || !qb.StartNow {
+		t.Fatal("unexpected quote start_now under per-user cap", qa.StartNow, qb.StartNow)
+	}
+	var other proto.Task
+	must(t, json.Unmarshal([]byte(f.request(f.b, "POST", "tasks", small, 201)), &other))
+	get := func(key, id string, wait string) proto.State {
+		var v proto.Task
+		must(t, json.Unmarshal([]byte(f.request(key, "GET", "tasks/"+id+wait, "", 200)), &v))
+		return v.State
+	}
+	if get(f.b, other.ID, "?wait=2") != proto.Succeeded || get(f.a, first.ID, "") != proto.Running {
+		t.Fatal("cross-user blocking or interrupted task")
+	}
+	if get(f.a, batch.Tasks["b"].ID, "?wait=5") != proto.Succeeded || get(f.a, batch.Tasks["a"].ID, "") != proto.Queued {
+		t.Fatal("oversized FIFO head blocked smaller job")
+	}
+}

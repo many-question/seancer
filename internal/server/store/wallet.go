@@ -1,0 +1,176 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math"
+	"time"
+
+	"github.com/many-question/seancer/internal/proto"
+)
+
+func money(n float64) float64 { return math.Round(n*1e6) / 1e6 }
+
+// Advance whole periods only. Even a full wallet consumes elapsed periods.
+func refill(balance, cap, amount float64, settled, now time.Time, period time.Duration) (float64, time.Time) {
+	n := max(0, now.Sub(settled)/period)
+	room := max(0, cap-balance)
+	return money(balance + min(room, float64(n)*amount)), settled.Add(n * period)
+}
+
+type wallet struct {
+	proto.BudgetUsage
+	settled     time.Time
+	initialized bool
+}
+
+// Posting needs only the stored balance. Reads and "set" also account for
+// every active segment from its start, independent of ledger heartbeats.
+func (s *Store) wallet(tx *sql.Tx, uid string, now time.Time, live bool) (wallet, error) {
+	w := wallet{}
+	var stored *float64
+	var stamp *string
+	b := s.Budget
+	err := tx.QueryRow(`SELECT credit_balance,credit_settled_at,coalesce(credit_cap,?),
+ coalesce(credit_refill_amount,?),coalesce(credit_refill_period_s,?) FROM users WHERE user_id=?`, b.Cap, b.RefillAmount, b.RefillPeriodS, uid).Scan(&stored, &stamp, &w.Cap, &w.RefillAmount, &w.RefillPeriodS)
+	if err != nil {
+		return w, err
+	}
+	w.Unit = s.Unit
+	w.Cap, w.RefillAmount = money(w.Cap), money(w.RefillAmount)
+	w.PostedBalance, w.settled = w.Cap, now
+	if stored != nil && stamp != nil {
+		w.initialized = true
+		w.PostedBalance = *stored
+		w.settled, err = time.Parse(layout, *stamp)
+		if err != nil {
+			return w, err
+		}
+	}
+	period := time.Duration(w.RefillPeriodS) * time.Second
+	w.PostedBalance, w.settled = refill(w.PostedBalance, w.Cap, w.RefillAmount, w.settled, now, period)
+	w.NextRefillAt = w.settled.Add(period)
+	if live {
+		rows, err := tx.Query("SELECT c.seg_start_at,c.compute_per_min"+running+" AND c.user_id=?", uid)
+		if err != nil {
+			return w, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var start string
+			var price float64
+			if err = rows.Scan(&start, &price); err != nil {
+				return w, err
+			}
+			t, err := time.Parse(time.RFC3339Nano, start)
+			if err != nil {
+				return w, err
+			}
+			w.RunningCost += money(max(0, now.Sub(t).Seconds()) * price / 60)
+		}
+		if err = rows.Err(); err != nil {
+			return w, err
+		}
+		w.RunningCost = money(w.RunningCost)
+	}
+	w.Balance = money(w.PostedBalance - w.RunningCost)
+	w.InDebt, w.CanSubmit = w.Balance <= 0, w.Balance > 0
+	return w, nil
+}
+
+func (s *Store) Wallet(tx *sql.Tx, uid string, now time.Time) (*proto.BudgetUsage, error) {
+	if !s.Budget.Enabled() {
+		return nil, nil
+	}
+	w, err := s.wallet(tx, uid, now, true)
+	return &w.BudgetUsage, err
+}
+
+func (w wallet) save(tx *sql.Tx, uid string) error {
+	return one(tx.Exec("UPDATE users SET credit_balance=?, credit_settled_at=? WHERE user_id=?", money(w.PostedBalance), Stamp(w.settled), uid))
+}
+
+func (s *Store) PostComputeCost(tx *sql.Tx, uid string, cost float64, now time.Time) error {
+	if !s.Budget.Enabled() {
+		return nil
+	}
+	w, err := s.wallet(tx, uid, now, false)
+	// A pre-wallet task may be finalized during boot recovery.
+	if err != nil || !w.initialized {
+		return err
+	}
+	w.PostedBalance -= money(cost)
+	return w.save(tx, uid)
+}
+
+func (s *Store) AdjustCredit(ctx context.Context, name, op string, amount float64) error {
+	if !s.Budget.Enabled() {
+		return errors.New("budget disabled")
+	}
+	if math.IsNaN(amount) || math.IsInf(money(amount), 0) || op != "set" && amount < 0 {
+		return errors.New("invalid credit amount")
+	}
+	return s.WriteTx(ctx, func(tx *sql.Tx) error {
+		var uid string
+		if err := tx.QueryRow("SELECT user_id FROM users WHERE username=?", name).Scan(&uid); err != nil {
+			return err
+		}
+		w, err := s.wallet(tx, uid, Now(), op == "set")
+		if err != nil {
+			return err
+		}
+		switch op {
+		case "add":
+			w.PostedBalance += money(amount)
+		case "sub":
+			w.PostedBalance -= money(amount)
+		case "set":
+			w.PostedBalance = money(amount) + w.RunningCost
+		default:
+			return errors.New("expected add, sub or set")
+		}
+		return w.save(tx, uid)
+	})
+}
+
+// Settle at the old rate before changing a user's refill policy.
+func (s *Store) UpdateBudget(ctx context.Context, name string, fields map[string]any) error {
+	if !s.Budget.Enabled() {
+		return errors.New("budget disabled")
+	}
+	cap, c := fields["cap"]
+	amount, a := fields["refill-amount"]
+	period, p := fields["period-s"]
+	if !c && !a && !p {
+		return errors.New("missing budget options")
+	}
+	return s.WriteTx(ctx, func(tx *sql.Tx) error {
+		var uid string
+		if err := tx.QueryRow("SELECT user_id FROM users WHERE username=?", name).Scan(&uid); err != nil {
+			return err
+		}
+		now := Now()
+		w, err := s.wallet(tx, uid, now, false)
+		if err != nil {
+			return err
+		}
+		if w.initialized {
+			if p {
+				nextPeriod := s.Budget.RefillPeriodS
+				if v, ok := period.(int64); ok {
+					nextPeriod = v
+				}
+				if nextPeriod != w.RefillPeriodS {
+					w.settled = now
+				}
+			}
+			if err = w.save(tx, uid); err != nil {
+				return err
+			}
+		}
+		return one(tx.Exec(`UPDATE users SET credit_cap=CASE WHEN ? THEN ? ELSE credit_cap END,
+ credit_refill_amount=CASE WHEN ? THEN ? ELSE credit_refill_amount END,
+ credit_refill_period_s=CASE WHEN ? THEN ? ELSE credit_refill_period_s END WHERE user_id=?`, c, cap, a, amount, p, period, uid))
+	})
+}

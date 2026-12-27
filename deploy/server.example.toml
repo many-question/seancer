@@ -3,6 +3,17 @@ listen = "127.0.0.1:8080"
 internal_url = "http://127.0.0.1:8080"
 data_root = "/var/lib/seancer"
 
+# Optional per-user compute credits, in the node price unit.
+# [budget]
+# cap = 1000.0
+# refill_amount = 100.0
+# refill_period_s = 3600
+
+[limits]
+# Aggregate concurrent reservations per user across all modes (0 = unlimited).
+max_user_cpu = 0
+max_user_memory_mb = 0
+
 [backend]
 type = "local"
 isolation = "cgroup_bwrap"

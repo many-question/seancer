@@ -38,6 +38,10 @@ func (a *Admission) List(ctx context.Context, uid string, r proto.ListTasksReque
 			q += " AND EXISTS (SELECT 1 FROM json_each(labels_json) WHERE key=? AND value=?)"
 			args = append(args, k, v)
 		}
+		b, err := a.db.Wallet(tx, uid, store.Now())
+		if err != nil {
+			return err
+		}
 		rows, err := tx.Query(q+" ORDER BY task_seq DESC LIMIT ?", append(args, r.Limit+1)...)
 		if err != nil {
 			return err
@@ -48,7 +52,7 @@ func (a *Admission) List(ctx context.Context, uid string, r proto.ListTasksReque
 				out.Truncated = true
 				break
 			}
-			t, err := scanTask(rows)
+			t, err := scanWithCredit(rows, b)
 			if err != nil {
 				return err
 			}
@@ -90,7 +94,18 @@ func (a *Admission) wait(ctx context.Context, uid string, seconds int64, read fu
 func (a *Admission) Get(ctx context.Context, uid string, r proto.GetTaskRequest) (t proto.Task, err error) {
 	err = a.wait(ctx, uid, r.WaitS, func() (bool, error) {
 		var e error
-		t, e = a.read(ctx, uid, r.ID)
+		if !a.db.Budget.Enabled() {
+			t, e = a.read(ctx, uid, r.ID)
+		} else {
+			e = a.db.ReadTx(ctx, func(tx *sql.Tx) error {
+				b, err := a.db.Wallet(tx, uid, store.Now())
+				if err != nil {
+					return err
+				}
+				t, err = scanWithCredit(tx.QueryRow(taskSelect+" WHERE user_id=? AND task_id=? AND is_deleted=0", uid, r.ID), b)
+				return err
+			})
+		}
 		return t.State != proto.Queued && (r.Until == "started" || t.State != proto.Running), e
 	})
 	return

@@ -178,6 +178,12 @@ func (a *claim) withdraw(ctx context.Context, c *Candidate, grace time.Duration,
 	if !time.Now().Before(a.deadline) {
 		return t, false
 	}
+	checkCtx, checkCancel := context.WithDeadline(ctx, a.deadline)
+	usage, usageErr := c.client.Usage(checkCtx, proto.UsageRequest{})
+	checkCancel()
+	if usageErr == nil && usage.Budget != nil && !usage.Budget.CanSubmit {
+		return t, false
+	}
 	cancelCtx, cancel := context.WithDeadline(ctx, a.deadline)
 	defer cancel()
 	canceled, status, err := c.client.CancelTaskStatus(cancelCtx, proto.CancelTaskRequest{ID: t.ID, IfVersion: new(int64(1))})

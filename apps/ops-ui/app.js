@@ -161,6 +161,29 @@ async function keys(user,container) {
   }
 }
 const choices=()=>fleet.results.map(r=>[r.node,r.node])
+async function wallet(base,list) {
+  const {budget:b}=await single(base+'?node='+enc(node))
+  if(!b){list.replaceChildren(hint('该节点未开启钱包'));return}
+  const adjust=op=>async()=>{
+    const amount=prompt('输入'+({add:'充值金额',sub:'扣减金额',set:'目标可用余额'})[op]+'（'+b.unit+'）')
+    if(!amount?.trim())return
+    await single(base+'/credit',{node,op,amount:amount.trim()})
+    await wallet(base,list)
+  }
+  list.replaceChildren(
+    line(el('b','',b.balance+' '+b.unit),hint('已入账 '+b.posted_balance+' · 运行中 '+b.running_cost)),
+    hint('每 '+b.refill_period_s+' 秒补充 '+b.refill_amount+'，上限 '+b.cap+' · 下次 '+new Date(b.next_refill_at).toLocaleString()),
+    line(button('充值',adjust('add')),button('扣减',adjust('sub')),button('设置余额',adjust('set')),button('补充策略',async()=>{
+      const updates={node}
+      for(const [key,label] of [['cap','上限'],['refill_amount','每次补充'],['period_s','周期秒数']]){
+        const v=prompt(label+'（留空不改，default 恢复继承）')
+        if(v===null)return
+        if(v.trim())updates[key]=v.trim()
+      }
+      if(Object.keys(updates).length>1)await single(base+'/budget',updates)
+      await wallet(base,list)
+    })))
+}
 async function users() {
   const picker=select(choices(),node)
   picker.onchange=()=>perform(async()=>{node=picker.value;view.replaceChildren();await users()})
@@ -175,7 +198,18 @@ async function users() {
   for(const u of rows){
     const base='users/'+enc(u.username),list=box('keys')
     view.append(card(line(el('b','',u.username),badge(u.disabled?'已停用':'启用中'),hint('配额 '+(u.quota_bytes==null?'默认':bytes(u.quota_bytes)))),
-      line(button('密钥 · '+u.active_keys,()=>keys(u.username,list)),button('修改配额',async()=>{
+      line(hint('并发上限 · CPU '+(u.max_cpu??'默认')+' / 内存 MiB '+(u.max_memory_mb??'默认')),button('并发上限',async()=>{
+        const fresh=await single(base+'?node='+enc(node)),curCPU=String(fresh.max_cpu??'default'),curMem=String(fresh.max_memory_mb??'default')
+        const cpu=prompt('CPU 核数（当前 '+fresh.effective.max_cpu+'，0 不限，default 继承）',curCPU)
+        if(cpu===null)return
+        const memory=prompt('内存 MiB（当前 '+fresh.effective.max_memory_mb+'，0 不限，default 继承）',curMem)
+        if(memory===null)return
+        const body={node}
+        if(cpu.trim()&&cpu.trim()!==curCPU)body.cpu=cpu.trim()
+        if(memory.trim()&&memory.trim()!==curMem)body.memory_mb=memory.trim()
+        if(Object.keys(body).length>1){await single(base+'/limits',body);await users()}
+      })),
+      line(button('钱包',()=>wallet(base,list)),button('密钥 · '+u.active_keys,()=>keys(u.username,list)),button('修改配额',async()=>{
         const size=prompt('输入容量（如 10GiB）或 default 恢复默认值',u.quota_bytes??'default')
         if(!size)return
         await single(base+'/quota',{node,quota:size.trim()})
