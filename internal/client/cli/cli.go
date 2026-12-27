@@ -193,7 +193,7 @@ func Run(ctx context.Context, args []string, out, stderr io.Writer, tty bool, ve
 		if c.has("exit-on-stdin-eof") {
 			in = os.Stdin
 		}
-		if err := ui.Serve(ctx, c.Router, c.get("listen"), c.has("panel"), c.has("json"), in, out, c.flags["allow-origin"]...); err != nil {
+		if err := ui.ServeWithBuild(ctx, c.Router, c.get("listen"), c.has("panel"), c.has("json"), version, commit, in, out, c.flags["allow-origin"]...); err != nil {
 			return c.finish(nil, invalid(err))
 		}
 		return 0

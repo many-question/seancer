@@ -9,5 +9,6 @@ const {origin, key} = await invoke('backend_info').catch(error=>{
 export default {
   panel: false,
   ...http(origin, key),
-  openConfig: path=>invoke('open_config', {path}).catch(error=>{throw new Error(String(error))})
+  openConfig: path=>invoke('open_config', {path}).catch(error=>{throw new Error(String(error))}),
+  openExternal: url=>invoke('open_url', {url}).catch(error=>{throw new Error(String(error))})
 }

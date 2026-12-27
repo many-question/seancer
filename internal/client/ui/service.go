@@ -22,18 +22,29 @@ import (
 type object = map[string]any
 type service struct {
 	*router.Router
-	mu      sync.RWMutex
-	servers []config.Server
+	mu          sync.RWMutex
+	servers     []config.Server
+	version     string
+	commit      string
+	releasesAPI string
+	updateMu    sync.Mutex
+	updateCache *updateResult
+	updateAt    time.Time
 }
 
 func Serve(ctx context.Context, rt *router.Router, addr string, panel, machine bool, in io.Reader, out io.Writer, allowed ...string) error {
-	s := &service{Router: rt, servers: rt.Config.Servers}
+	return ServeWithBuild(ctx, rt, addr, panel, machine, "dev", "", in, out, allowed...)
+}
+
+func ServeWithBuild(ctx context.Context, rt *router.Router, addr string, panel, machine bool, version, commit string, in io.Reader, out io.Writer, allowed ...string) error {
+	s := &service{Router: rt, servers: rt.Config.Servers, version: version, commit: commit}
 	return loopback.Serve(ctx, s.handler, addr, panel, machine, in, out, allowed...)
 }
 
 func (s *service) handler(origin, key string, allowed ...string) http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/overview", s.overview)
+	m.HandleFunc("GET /api/update", s.update)
 	m.HandleFunc("GET /api/preferences", s.preferences)
 	m.HandleFunc("PUT /api/preferences", s.preferences)
 	m.HandleFunc("GET /api/events", s.events)

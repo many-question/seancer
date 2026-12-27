@@ -36,6 +36,24 @@ fn open_config(app: tauri::AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+fn release_url(raw: &str) -> Result<(), String> {
+    if raw == "https://github.com/many-question/seancer/releases"
+        || raw.starts_with("https://github.com/many-question/seancer/releases/")
+    {
+        Ok(())
+    } else {
+        Err("Only Seancer release URLs can be opened".into())
+    }
+}
+
+#[tauri::command]
+fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    release_url(&url)?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 fn main() {
     let (mut backend, info) = match Backend::start() {
         Ok((child, info)) => (Some(child), Ok(info)),
@@ -44,7 +62,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(info)
-        .invoke_handler(tauri::generate_handler![backend_info, open_config])
+        .invoke_handler(tauri::generate_handler![backend_info, open_config, open_url])
         .build(tauri::generate_context!())
         .expect("Cannot start Seancer")
         .run(move |_, event| {
@@ -70,4 +88,12 @@ fn config_paths() {
     fs::rename(file, dir.join(".seancer.toml")).unwrap();
     config_path(&dir.join(".seancer.toml")).unwrap();
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn release_urls() {
+    assert!(release_url("https://github.com/many-question/seancer/releases").is_ok());
+    assert!(release_url("https://github.com/many-question/seancer/releases/tag/client/v0.3.1").is_ok());
+    assert!(release_url("https://example.org/releases").is_err());
+    assert!(release_url("file:///etc/passwd").is_err());
 }

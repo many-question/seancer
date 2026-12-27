@@ -12,6 +12,7 @@ const errors = {preferences_save_failed:'显示偏好保存失败，请检查本
 const stack = [dashboard]
 let home = '看板', scope = prefs.scope, filter = '全部', controller, timer, noticeTimer
 let nodes = [], events = [], connected = false
+let updateInfo = null, updateDismissed = false, updateSlot = null
 root.classList.toggle('panel', shell.panel)
 let saving = Promise.resolve()
 function save() {
@@ -41,6 +42,130 @@ function bytes(n) {
   return n.toFixed(i?1:0)+' '+units[i]
 }
 const duration = s=>s<60?Number(s.toFixed(2))+' s':s<3600?(s/60).toFixed(1)+' min':(s/3600).toFixed(1)+' h'
+function credit(n) {
+  if(n==null||Number.isNaN(n))return '—'
+  const a=Math.abs(n)
+  const d=a===0?0:a<1?4:a<100?2:1
+  return Number(n.toFixed(d)).toString()
+}
+function refillLabel(iso) {
+  if(!iso)return ''
+  const t=new Date(iso)
+  if(Number.isNaN(t.getTime()))return ''
+  const now=new Date()
+  const day=d=>new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime()
+  const diff=Math.round((day(t)-day(now))/86400000)
+  const hm=t.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
+  if(diff===0)return '今天 '+hm
+  if(diff===1)return '明天 '+hm
+  return (t.getMonth()+1)+'/'+t.getDate()+' '+hm
+}
+function capSummary(n) {
+  const c=n.info?.capacity
+  if(!c)return ''
+  return c.free_cpu+'/'+c.total_cpu+' 核 · '+Math.round(c.free_memory_mb/1024)+'G'
+}
+function sameWallet(a,b) {
+  return Boolean(a&&b&&a.unit===b.unit&&a.cap===b.cap&&a.refill_period_s===b.refill_period_s&&a.next_refill_at===b.next_refill_at)
+}
+function groupNodes(list) {
+  const byName=new Map(list.map(n=>[n.name,n]))
+  const children=new Map()
+  for(const n of list){
+    if(n.relay_via&&byName.has(n.relay_via)){
+      if(!children.has(n.relay_via))children.set(n.relay_via,[])
+      children.get(n.relay_via).push(n)
+    }
+  }
+  const clusters=[], standalone=[]
+  for(const n of list){
+    if(n.relay_via&&byName.has(n.relay_via))continue
+    const kids=children.get(n.name)||[]
+    if(kids.length||n.info?.relays?.length)clusters.push({entry:n,workers:kids})
+    else standalone.push(n)
+  }
+  return {clusters,standalone}
+}
+function walletBar(b) {
+  const pct=b.cap>0?Math.max(0,Math.min(100,(b.balance/b.cap)*100)):0
+  const state=b.in_debt||!b.can_submit?'debt':pct<20?'low':''
+  const fill=el('i','')
+  fill.style.width=(b.balance<=0?100:pct)+'%'
+  return el('span','wallet-bar '+state,fill)
+}
+function walletDetailLine(b) {
+  const parts=[]
+  if(b.running_cost>0)parts.push('运行中 -'+credit(b.running_cost))
+  const next=refillLabel(b.next_refill_at)
+  if(next)parts.push(next+' 补 +'+credit(b.refill_amount))
+  return parts.join(' · ')
+}
+function clusterCard({entry,workers}) {
+  const all=[entry,...workers]
+  const online=all.filter(n=>n.status==='online').length
+  const b=entry.usage?.budget
+  const shared=Boolean(b&&workers.some(w=>sameWallet(w.usage?.budget,b)))
+  const user=entry.info?.user
+  const left=box('cluster-title',
+    dot(entry.status),
+    el('b','',entry.name+' 集群'),
+    badge(online+'/'+all.length+' 节点在线'),
+    user?badge('@'+user):null)
+  const right=b?box('wallet-pill',
+    box('wallet-val',
+      b.in_debt||!b.can_submit?badge('已欠费'):null,
+      el('strong',b.in_debt||!b.can_submit?'danger':'',credit(b.balance)),
+      hint('/ '+credit(b.cap)+' '+b.unit)),
+    hint([shared?'全集群共享':'入口额度',walletDetailLine(b)].filter(Boolean).join(' · '))):null
+  if(right&&b&&(b.in_debt||!b.can_submit))right.querySelector('.badge')?.classList.add('debt')
+  const grid=box('cluster-grid',...all.map(n=>{
+    const isEntry=n.name===entry.name
+    const nb=n.usage?.budget
+    const ownWallet=!isEntry&&nb&&!sameWallet(nb,b)
+    const cap=capSummary(n)
+    return button([
+      box('inline',dot(n.status),el('b','',n.name),el('small',isEntry?'badge':'badge subtle',isEntry?'入口':'中转')),
+      box('meta',hint(status(n)),cap?hint(cap):null),
+      ownWallet?hint('独立额度 '+credit(nb.balance)+' '+nb.unit):null
+    ],()=>go(signal=>node(signal,n.name)),'cluster-node')
+  }))
+  return box('card cluster',box('cluster-head',left,right),b?walletBar(b):null,grid)
+}
+function releaseLink(label, url, cls='') {
+  if(!url)return null
+  if(shell.openExternal)return button(label,()=>shell.openExternal(url),cls)
+  const a=el('a','btn-link '+cls,label)
+  a.href=url;a.target='_blank';a.rel='noopener noreferrer'
+  return a
+}
+function renderUpdateBanner() {
+  if(!updateSlot)return
+  updateSlot.replaceChildren()
+  if(!updateInfo?.available||updateDismissed)return
+  const url=updateInfo.release_url||updateInfo.releases_url
+  updateSlot.append(box('card update-banner',
+    box('inline',badge('有更新'),el('b','','发现新版本 v'+updateInfo.latest_version),hint('当前 v'+updateInfo.current_version)),
+    box('inline',releaseLink('前往下载',url,'primary'),button('忽略',()=>{updateDismissed=true;renderUpdateBanner()}))))
+}
+function updateStatusText(u) {
+  if(!u)return '尚未检查'
+  if(u.error)return u.error
+  if(u.available)return '发现新版本 v'+u.latest_version
+  if(u.current_version==='dev')return u.latest_version?'开发版（最新正式版 v'+u.latest_version+'）':'开发版'
+  return u.latest_version?'已是最新版本（v'+u.latest_version+'）':'已是最新版本'
+}
+async function checkUpdate(force=false) {
+  try {
+    const res=await shell.api(force?'update?force=1':'update')
+    updateInfo=res
+    if(force)updateDismissed=false
+    renderUpdateBanner()
+    return res
+  } catch(e) {
+    if(force)throw e
+    return null
+  }
+}
 const active = t=>['running','queued'].includes(t.state)
 const campaign = t=>t.labels?.campaign
 const nodePath = name=>'servers/'+enc(name)
@@ -123,6 +248,19 @@ function summary() {
     costs.set(unit,(costs.get(unit)||0)+cost.compute+cost.storage)
   }
   const metric=(label,value,note,...extra)=>box('card metric',hint(label),el('strong','',value),hint(note),...extra)
+  const {clusters,standalone}=groupNodes(nodes)
+  const wallets=[]
+  for(const {entry,workers} of clusters){
+    const b=entry.usage?.budget
+    if(b)wallets.push({label:entry.name+' 集群',user:entry.info?.user,budget:b,shared:workers.some(w=>sameWallet(w.usage?.budget,b))})
+    for(const w of workers){
+      const wb=w.usage?.budget
+      if(wb&&!sameWallet(wb,b))wallets.push({label:w.name,user:w.info?.user,budget:wb,shared:false})
+    }
+  }
+  for(const n of standalone){
+    if(n.usage?.budget)wallets.push({label:n.name,user:n.info?.user,budget:n.usage.budget,shared:false})
+  }
   const grid=box('metrics',
     metric('可用节点',online.length+' / '+nodes.length,(nodes.length-online.length-pending)+' 离线 · '+pending+' 待确认'),
     metric('进行中',busy.length,running+' 运行 · '+(busy.length-running)+' 排队 · '+busy.filter(t=>t.mode==='service').length+' 常驻'),
@@ -131,16 +269,41 @@ function summary() {
     metric('活跃任务 CPU',sum(busy,t=>t.resources.cpu)+' 核','累计 CPU 时间 '+duration(sum(rows,t=>t.usage.cpu_s))),
     metric('活跃任务申请内存',bytes(sum(busy,t=>t.resources.memory_mb)*1048576),'单任务最高峰值 '+(peak?bytes(peak*1048576):'—')),
     metric('累计机时',duration(sum(rows,t=>t.usage.run_s)),'所有在线节点的任务'),
-    metric('本周期成本',[...costs].map(([unit,n])=>n.toFixed(2)+' '+unit).join(' · ')||'—','计算与存储费用'))
+    metric('本周期成本',[...costs].map(([unit,n])=>credit(n)+' '+unit).join(' · ')||'—','计算与存储费用'))
+  for(const w of wallets){
+    const b=w.budget
+    const titleText='账号额度 · '+w.label+(w.user?' (@'+w.user+')':'')
+    const val=credit(b.balance)+' / '+credit(b.cap)+' '+b.unit+(b.in_debt||!b.can_submit?' · 已欠费':'')
+    const note=[w.shared?'全集群共享总账':'单节点额度',walletDetailLine(b)].filter(Boolean).join(' · ')
+    const card=metric(titleText,val,note,walletBar(b))
+    card.classList.add('wide')
+    if(b.in_debt||!b.can_submit)card.querySelector('strong')?.classList.add('danger')
+    grid.append(card)
+  }
   const disk=metric('总存储消耗',measured.length?bytes(used)+' / '+bytes(quota):'—',
     measured.length?'data '+bytes(storage('data_bytes'))+' · tasks '+bytes(storage('tasks_bytes')):'暂无用量数据',quota?bar:null)
   disk.classList.add('wide')
   grid.append(disk)
   root.append(section(grid))
   if(measured.length<online.length)root.append(hint('部分节点未返回用量，存储与成本仅统计已返回的节点。'))
-  root.append(section(title('节点资源分布'),box('card list',...nodes.map(n=>button([
-    dot(n.status),box('grow',el('b','',n.name),hint(status(n))),hint(bytes(n.usage?.storage.used_bytes)),'›'
-  ],()=>go(signal=>node(signal,n.name)),'row')))))
+  const dist=box('card list')
+  const addNodeRow=(n,child=false)=>{
+    const cap=capSummary(n)
+    dist.append(button([
+      dot(n.status),
+      box('grow',box('inline',el('b','',n.name),child?badge('中转'):n.info?.relays?.length?badge('入口'):null),hint([status(n),cap].filter(Boolean).join(' · '))),
+      hint(bytes(n.usage?.storage.used_bytes)),'›'
+    ],()=>go(signal=>node(signal,n.name)),child?'row child-row':'row'))
+  }
+  for(const {entry,workers} of clusters){
+    const b=entry.usage?.budget
+    dist.append(box('group-sub',el('span','',entry.name+' 集群 · '+(1+workers.length)+' 节点'),
+      b?el('span','','余额 '+credit(b.balance)+' / '+credit(b.cap)+' '+b.unit):null))
+    addNodeRow(entry,false)
+    for(const w of workers)addNodeRow(w,true)
+  }
+  for(const n of standalone)addNodeRow(n,false)
+  root.append(section(title('节点资源分布'),dist))
 }
 function drawDashboard() {
   const live = button([dot(prefs.live?(connected?'online':'queued'):'offline'),'Live'],()=>{
@@ -148,6 +311,9 @@ function drawDashboard() {
   },'inline')
   live.title = prefs.live?(connected?'实时推流已连接':'正在连接或回退轮询'):'实时推流已关闭'
   root.replaceChildren(el('header','',el('h1','grow',el('span','mark','S'),'Seancer'),live,button('设置',()=>go(settings))))
+  updateSlot=box('')
+  root.append(updateSlot)
+  renderUpdateBanner()
   if(!nodes.length) {
     root.append(box('welcome',el('h2','','尚无启用的节点'),hint('添加服务器，或在设置中启用已有节点。'),
       button('添加服务器',()=>go(signal=>settings(signal,true)),'primary')))
@@ -157,8 +323,17 @@ function drawDashboard() {
   if(home==='汇总')return summary()
   const list = nodes.flatMap(n=>n.tasks).filter(t=>scope==='全部'||active(t)||t.state==='failed'||t.verdict==='fail')
     .sort((a,b)=>Number(active(b))-Number(active(a))||b.created_at.localeCompare(a.created_at))
-  root.append(section(title('节点'),box('nodes',...nodes.map(n=>button([box('inline',dot(n.status),el('b','',n.name)),hint(status(n))],
-    ()=>go(signal=>node(signal,n.name)),'card node')))),
+  const {clusters,standalone}=groupNodes(nodes)
+  const fleet=box('clusters',...clusters.map(clusterCard))
+  if(standalone.length)fleet.append(box('nodes',...standalone.map(n=>{
+    const b=n.usage?.budget, cap=capSummary(n)
+    return button([
+      box('inline',dot(n.status),el('b','',n.name),n.relay_via?badge('经 '+n.relay_via):null),
+      hint([status(n),cap].filter(Boolean).join(' · ')),
+      b?hint('余额 '+credit(b.balance)+' / '+credit(b.cap)+' '+b.unit):null
+    ],()=>go(signal=>node(signal,n.name)),'card node')
+  })))
+  root.append(section(title(clusters.length&&!standalone.length?'集群与节点':'节点'),fleet),
     box('columns',section(title('任务',tabs(['关注','全部'],scope,v=>{scope=v;drawDashboard()})),tasks(list)),
       section(title('主要事件',button('全部 ›',()=>go(allEvents))),eventList())))
 }
@@ -224,8 +399,33 @@ function accept(name) {
 async function node(signal,name) {
   const n=await shell.api(nodePath(name),{signal})
   if(signal.aborted)return
-  root.replaceChildren(header(name),facts({'地址':n.url,...(n.relay_via?{'中转入口':'经 '+n.relay_via+' 中转'}:{}),'实例指纹':n.info.instance_id||'—','状态':errors[n.error_code]||status(n)}))
+  const cap=n.info?.capacity, load=n.info?.host_load
+  const baseFields={'地址':n.url}
+  if(n.info?.user)baseFields['账号']=n.info.user
+  if(n.relay_via)baseFields['所属集群']=button(n.relay_via+'（入口中转）',()=>go(s=>node(s,n.relay_via)),'handle')
+  if(n.info?.relays?.length)baseFields['下挂子节点']=box('links',...n.info.relays.map(r=>button(r.name,()=>go(s=>node(s,r.name)),'badge')))
+  baseFields['实例指纹']=n.info.instance_id||'—'
+  baseFields['状态']=errors[n.error_code]||status(n)
+  if(cap)baseFields['调度容量']='空闲 '+cap.free_cpu+' / '+cap.total_cpu+' 核 · '+Math.round(cap.free_memory_mb/1024)+' / '+Math.round(cap.total_memory_mb/1024)+' GiB'
+  if(load)baseFields['主机负载']=load.load1.toFixed(2)+' / '+load.load5.toFixed(2)+'（'+load.cpu_count+' 核）'
+  root.replaceChildren(header(name),facts(baseFields))
   if(n.status==='instance_changed')root.append(box('warning','实例指纹已变更，请核对',accept(name)))
+  const b=n.usage?.budget
+  if(b){
+    const entryNode=n.relay_via?nodes.find(x=>x.name===n.relay_via):null
+    const childMatch=!n.relay_via&&nodes.some(x=>x.relay_via===n.name&&sameWallet(x.usage?.budget,b))
+    const sharedLabel=entryNode&&sameWallet(entryNode.usage?.budget,b)?'与 '+n.relay_via+' 集群共享':childMatch?'全集群共享总账':''
+    const wcard=box('card',
+      box('pad',
+        box('line wrap',
+          box('inline',el('b','',credit(b.balance)+' / '+credit(b.cap)+' '+b.unit),
+            b.in_debt||!b.can_submit?el('small','badge debt','已欠费'):null,
+            sharedLabel?badge(sharedLabel):null),
+          hint('已入账 '+credit(b.posted_balance)+(b.running_cost>0?' · 运行中 -'+credit(b.running_cost):''))),
+        hint('每 '+duration(b.refill_period_s)+' 补充 +'+credit(b.refill_amount)+' '+b.unit+' · 下次补充 '+new Date(b.next_refill_at).toLocaleString('zh-CN'))),
+      walletBar(b))
+    root.append(section(title('账号额度'),wcard))
+  }
   const st=n.usage?.storage
   if(st) {
     const bars=box('card pad')
@@ -419,11 +619,35 @@ async function settings(signal,add=false) {
       save()
     })))
   }
+  const about=box('card pad')
+  const aboutBody=box('')
+  function drawAbout() {
+    const u=updateInfo
+    const verText=u?(u.current_version==='dev'?'dev':'v'+u.current_version)+(u.commit&&u.commit!=='unknown'?' ('+u.commit+')':''):'读取中…'
+    const url=u?.release_url||u?.releases_url||'https://github.com/many-question/seancer/releases'
+    aboutBody.replaceChildren(
+      box('line wrap',
+        box('grow',el('b','',verText),hint(updateStatusText(u))),
+        box('inline',
+          button('检查更新',async()=>{
+            const res=await checkUpdate(true)
+            drawAbout()
+            if(res?.error)notify(res.error)
+            else if(res?.available)notify('发现新版本 v'+res.latest_version)
+            else notify(updateStatusText(res))
+          }),
+          releaseLink(u?.available?'前往下载':'发布页',url,u?.available?'primary':''))))
+  }
+  drawAbout()
+  about.append(aboutBody)
+  if(!updateInfo)checkUpdate(false).then(()=>{if(!signal.aborted)drawAbout()})
   root.replaceChildren(header('设置'),section(title('服务器与授权',button('添加服务器',()=>edit(servers.length),'primary')),editor,list),
-    section(title('显示与刷新',hint('仅保存在本机')),personal))
+    section(title('显示与刷新',hint('仅保存在本机')),personal),
+    section(title('关于与更新',hint('启动自动检测 GitHub Release')),about))
   if(add)edit(servers.length)
 }
 Object.assign(prefs,await shell.api('preferences').catch(()=>({})))
 scope=prefs.scope
 document.documentElement.dataset.theme=prefs.theme
 render()
+checkUpdate(false)
