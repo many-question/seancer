@@ -51,7 +51,7 @@ type Admission struct {
 }
 
 func New(c config.Config, db *store.Store, f *storage.Files, r *kinds.Registry, e ImmediateExecutor) *Admission {
-	db.Budget, db.Unit = c.Budget, c.Price.Unit
+	db.Configure(c)
 	cache := f.NewCache(storage.UnpackLimits{Bytes: c.Retention.Unpack, Files: c.Retention.Files})
 	return &Admission{c: c, db: db, files: f, registry: r, executor: e, Ledger: NewLedger(c), cache: cache}
 }

@@ -66,12 +66,13 @@ type Config struct {
 	Relays  []Relay
 	Gateway Gateway
 	Server  struct {
-		Name, Listen string
-		InternalURL  string `toml:"internal_url"`
-		DataRoot     string `toml:"data_root"`
-		DBPath       string `toml:"db_path"`
-		Synchronous  string `toml:"db_synchronous"`
-		BillingCycle string `toml:"billing_cycle"`
+		Name, Listen  string
+		ClusterWallet bool   `toml:"cluster_wallet"`
+		InternalURL   string `toml:"internal_url"`
+		DataRoot      string `toml:"data_root"`
+		DBPath        string `toml:"db_path"`
+		Synchronous   string `toml:"db_synchronous"`
+		BillingCycle  string `toml:"billing_cycle"`
 	}
 	Price struct {
 		Unit    string
@@ -193,6 +194,17 @@ func (c Config) validate() error {
 	}
 	if !c.Kinds.Echo {
 		return errors.New("builtin echo is required")
+	}
+	if c.Server.ClusterWallet {
+		hasRelay := false
+		for _, r := range c.Relays {
+			hasRelay = hasRelay || !r.Disabled
+		}
+		entry := hasRelay && !c.Gateway.Enabled && c.Budget.Enabled()
+		worker := !hasRelay && c.Gateway.Enabled && c.Budget == (Budget{})
+		if !entry && !worker {
+			return errors.New("cluster_wallet requires either active relays and budget, or gateway alone without budget")
+		}
 	}
 	bgt := c.Budget
 	if bgt.RefillPeriodS < 0 || bgt.RefillPeriodS > math.MaxInt64/1000000000 || bgt.Enabled() && bgt.RefillAmount == 0 {

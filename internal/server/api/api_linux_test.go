@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -291,7 +292,7 @@ func TestQuotaStopsOnlyGrowth(t *testing.T) {
 func TestRelayProxy(t *testing.T) {
 	f := setup(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "PUT" || r.RequestURI != "/prefix/v1/files/a%20b?x=1&x=2" || r.Header.Get("Range") != "bytes=1-" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Seancer-Gateway-Other") != "" || r.Header.Get(gatewayUser) != "a" || r.Header.Get(gatewayKey) != "shared" || r.Header.Get(relayHop) != "1" {
+		if r.Method != "PUT" || r.RequestURI != "/prefix/v1/files/a%20b?x=1&x=2" || r.Header.Get("Range") != "bytes=1-" || r.Header.Get("Authorization") != "" || r.Header.Get(gatewayBudget) != "" || r.Header.Get("X-Seancer-Gateway-Other") != "" || r.Header.Get(gatewayUser) != "a" || r.Header.Get(gatewayKey) != "shared" || r.Header.Get(relayHop) != "1" {
 			t.Error("wrong forwarded request")
 		}
 		w.WriteHeader(206)
@@ -308,6 +309,7 @@ func TestRelayProxy(t *testing.T) {
 	call := func(key string, want int) {
 		req := httptest.NewRequest("PUT", "/v1/relays/bb/v1/files/a%20b?x=1&x=2", strings.NewReader("payload"))
 		req.Header.Set("Authorization", "Bearer "+f.a)
+		req.Header.Set(gatewayBudget, "fake")
 		req.Header.Set("X-Seancer-Gateway-Other", "discard")
 		req.Header.Set("Range", "bytes=1-")
 		if key != "" {
@@ -319,6 +321,9 @@ func TestRelayProxy(t *testing.T) {
 		if w.Code != want || want == 206 && w.Body.String() != "payload" {
 			t.Fatal(w.Code, w.Body.String())
 		}
+	}
+	for _, path := range []string{"_gateway/sync", "%5fgateway/sync", "_gateway%2fsync", "_GATEWAY/sync", "_Gateway/sync"} {
+		f.request(f.a, "POST", "relays/bb/v1/"+path, "", 401)
 	}
 	call("shared", 401)
 	call("", 206)
@@ -387,5 +392,87 @@ func TestUserCapacity(t *testing.T) {
 	}
 	if get(f.a, batch.Tasks["b"].ID, "?wait=5") != proto.Succeeded || get(f.a, batch.Tasks["a"].ID, "") != proto.Queued {
 		t.Fatal("oversized FIFO head blocked smaller job")
+	}
+}
+
+func TestSyncAuth(t *testing.T) {
+	f := setup(t)
+	c := config.Defaults()
+	c.Server.ClusterWallet = true
+	c.Gateway.Enabled = true
+	c.Gateway.Key = "shared"
+	files := storage.New(f.db, filepath.Dir(filepath.Dir(f.dir)), 20)
+	a := scheduler.New(c, f.db, files, nil, nil)
+	f.h = routes(c, f.db, files, nil, a)
+	req := store.SyncRequest{Version: 1, EntryID: "entry", IssuedAt: time.Now(), Unit: c.Price.Unit, Users: []store.Credit{}}
+	call := func(key, extra, val string, want int) {
+		t.Helper()
+		data, _ := json.Marshal(req)
+		r := httptest.NewRequest("POST", syncPath, strings.NewReader(string(data)))
+		if key != "" {
+			r.Header.Set(gatewayKey, key)
+		}
+		if extra != "" {
+			r.Header.Add(extra, val)
+		}
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	call("shared", "", "", 200)
+	call("wrong", "", "", 401)
+	call("", "Authorization", "Bearer "+f.a, 401)
+	call("shared", "Authorization", "Bearer temporary", 401)
+	call("shared", gatewayUser, "new", 401)
+	call("shared", relayHop, "", 401)
+	call("shared", gatewayKey, "shared", 401)
+	req.Unit = "other"
+	call("shared", "", "", 400)
+	var n int
+	must(t, f.db.ReadDB().QueryRow("SELECT count(*) FROM users").Scan(&n))
+	if n != 2 {
+		t.Fatal("sync created a user")
+	}
+	r := httptest.NewRequest("GET", "/v1/usage", nil)
+	r.Header.Set("Authorization", "Bearer "+f.a)
+	r.Header.Set(gatewayBudget, "fake")
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"can_submit":false`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	// Proxied /v1/usage with mismatched WorkerID or Unit must keep blocked budget, not overwrite it.
+	for _, g := range []store.Grant{
+		{Credit: store.Credit{Username: "a", Budget: proto.BudgetUsage{Unit: c.Price.Unit, Balance: 100, CanSubmit: true}}, WorkerID: "other-worker", IssuedAt: time.Now()},
+		{Credit: store.Credit{Username: "a", Budget: proto.BudgetUsage{Unit: "WRONG", Balance: 100, CanSubmit: true}}, WorkerID: f.db.InstanceID, IssuedAt: time.Now()},
+	} {
+		raw, _ := json.Marshal(g)
+		r = httptest.NewRequest("GET", "/v1/usage", nil)
+		r.Header.Set(gatewayKey, "shared")
+		r.Header.Set(gatewayUser, "a")
+		r.Header.Set(gatewayBudget, base64.RawURLEncoding.EncodeToString(raw))
+		w = httptest.NewRecorder()
+		f.h.ServeHTTP(w, r)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"can_submit":false`) || strings.Contains(w.Body.String(), `"WRONG"`) {
+			t.Fatalf("unexpected usage body for grant %+v: %d %s", g, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestSyncRejectsRedirect(t *testing.T) {
+	dest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("sync followed redirect") }))
+	defer dest.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(gatewayKey) != "shared" || r.URL.Path != syncPath {
+			t.Error("missing sync credentials")
+		}
+		http.Redirect(w, r, dest.URL, 307)
+	}))
+	defer source.Close()
+	_, err := exchange(t.Context(), syncClient(), config.Relay{URL: source.URL, GatewayKey: "shared"}, store.SyncRequest{})
+	if err == nil || !strings.Contains(err.Error(), "307") {
+		t.Fatal(err)
 	}
 }

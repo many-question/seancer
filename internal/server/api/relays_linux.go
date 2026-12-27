@@ -32,7 +32,7 @@ func authenticate(r *http.Request, g config.Gateway, db *store.Store, files *sto
 	return db.Authenticate(r.Context(), h[1])
 }
 
-func relayHandler(c config.Config) http.HandlerFunc {
+func relayHandler(c config.Config, db *store.Store) http.HandlerFunc {
 	proxies := map[string]*httputil.ReverseProxy{}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
@@ -62,6 +62,9 @@ func relayHandler(c config.Config) http.HandlerFunc {
 				h.Set(gatewayKey, string(relay.GatewayKey))
 				h.Set(gatewayUser, user(p.In).Name)
 				h.Set(relayHop, "1")
+				if v, ok := p.In.Context().Value(budgetHeader{}).(string); ok {
+					h.Set(gatewayBudget, v)
+				}
 			},
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 				send(w, 502, proto.ErrorResponse{Error: proto.RequestError{Code: proto.Internal, Message: "relay upstream unavailable"}})
@@ -81,6 +84,23 @@ func relayHandler(c config.Config) http.HandlerFunc {
 		if p == nil {
 			fail(w, sql.ErrNoRows)
 			return
+		}
+		suffix := r.PathValue("path")
+		seg, _, _ := strings.Cut(suffix, "/")
+		if strings.EqualFold(seg, "_gateway") {
+			unauthorized(w)
+			return
+		}
+		if c.Server.ClusterWallet {
+			switch suffix {
+			case "tasks", "tasks/batch", "quotes", "usage":
+				var err error
+				r, err = proxyBudget(r, db)
+				if err != nil {
+					fail(w, err)
+					return
+				}
+			}
 		}
 		p.ServeHTTP(w, r)
 	}

@@ -55,6 +55,13 @@ func (a *Admission) signal() {
 	}
 }
 func (a *Admission) changed(uid string) { a.changes.Notify(uid); a.signal() }
+func (a *Admission) CreditChanged(uid string) {
+	if uid == "" {
+		a.signal()
+	} else {
+		a.changed(uid)
+	}
+}
 func (a *Admission) free(id string) {
 	if slot, ok := a.slots.LoadAndDelete(id); ok {
 		slot.(*Reservation).Release()

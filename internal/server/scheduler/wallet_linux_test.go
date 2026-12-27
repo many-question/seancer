@@ -1,9 +1,11 @@
 package scheduler
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/many-question/seancer/internal/idgen"
 	"github.com/many-question/seancer/internal/proto"
@@ -38,6 +40,17 @@ func TestCreditFences(t *testing.T) {
 	must(err)
 	q, err := a.Quote(ctx, uid, []byte(`{"kind":"echo","mode":"call","resources":{"cpu":1,"memory_mb":128,"max_runtime_s":10}}`))
 	must(err)
+	must(db.WriteTx(ctx, func(tx *sql.Tx) error {
+		req := proto.TaskRequest{Mode: proto.Call, Kind: q.Kind, KindVersion: q.KindVersion, Resources: q.Resources, Quote: q.ID}
+		a.c.Price.Unit = "changed"
+		_, e := a.consume(tx, uid, req, 1, time.Now())
+		a.c.Price.Unit = c.Price.Unit
+		var bad *Rejection
+		if !errors.As(e, &bad) || bad.Code != proto.QuoteInvalid {
+			t.Fatal("old currency consumed", e)
+		}
+		return nil
+	}))
 	_, id, err := a.next("")
 	must(err)
 	if id != task.ID || a.Ledger.Snapshot().ReservedTasks != 1 {

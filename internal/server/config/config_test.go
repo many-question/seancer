@@ -47,6 +47,19 @@ func TestRelayConfig(t *testing.T) {
 		return Load(file)
 	}
 	const valid = "[[relays]]\nname='ab'\nurl='https://example.org/'\ngateway_key_env='GW_KEY'\n"
+	const cluster = "cluster_wallet=true\n"
+	const worker = "[gateway]\nenabled=true\nkey_env='GW_KEY'\n"
+	const budget = "[budget]\ncap=2.0\nrefill_amount=1.0\nrefill_period_s=10\n"
+	for _, ok := range []string{worker, valid + budget, worker + valid + "disabled=true\n"} {
+		if _, err := load(cluster + ok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []string{"", budget, valid, worker + valid, worker + budget, worker + "[budget]\nrefill_anchor='2026-01-01T00:00:00Z'", valid + "disabled=true\n" + budget} {
+		if _, err := load(cluster + bad); err == nil {
+			t.Fatal("invalid cluster role", bad)
+		}
+	}
 	c, err := load(valid + "[[relays]]\nname='cd'\nurl='http://other'\ndisabled=true\n[gateway]\nenabled=true\nkey_env='GW_KEY'")
 	if err != nil || c.Gateway.Key != "internal-secret" || c.Relays[0].GatewayKey != c.Gateway.Key || strings.Contains(fmt.Sprintf("%+v %#v", c, c), "internal-secret") {
 		t.Fatal("invalid keys or redaction", err)

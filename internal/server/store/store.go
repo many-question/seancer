@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/many-question/seancer/internal/server/config"
@@ -25,6 +26,10 @@ type Store struct {
 	DefaultQuota int64
 	Budget       config.Budget
 	Unit         string
+	Managed      bool
+	relays       map[string]bool
+	meterUnit    string
+	gate         atomic.Pointer[GateSnapshot]
 }
 
 const layout = "2006-01-02T15:04:05.000000Z"
@@ -71,6 +76,10 @@ func Open(ctx context.Context, path string, quota int64, price float64) (*Store,
 		if version != "1" {
 			return errors.New("unsupported database version")
 		}
+		if err := tx.QueryRow(`SELECT coalesce((SELECT meta_value FROM server_meta WHERE meta_key='cluster_meter_unit'
+ AND EXISTS(SELECT 1 FROM server_meta WHERE meta_key='cluster_meter_started_at')),'')`).Scan(&s.meterUnit); err != nil {
+			return err
+		}
 		return tx.QueryRow("SELECT meta_value FROM server_meta WHERE meta_key='instance_id'").Scan(&s.InstanceID)
 	})
 	if err != nil {
@@ -81,8 +90,11 @@ func Open(ctx context.Context, path string, quota int64, price float64) (*Store,
 }
 
 func (s *Store) Start(ctx context.Context, price float64) error {
-	return s.WriteTx(ctx, func(tx *sql.Tx) error {
+	err := s.WriteTx(ctx, func(tx *sql.Tx) error {
 		now := Now()
+		if err := s.startCluster(tx, now); err != nil {
+			return err
+		}
 		// Recovery has finished. Existing users start full without back-billing.
 		if s.Budget.Enabled() {
 			if err := s.initWallets(tx, now); err != nil {
@@ -104,6 +116,10 @@ func (s *Store) Start(ctx context.Context, price float64) error {
 		}
 		return heartbeat(tx, now)
 	})
+	if err == nil && s.Managed {
+		s.meterUnit = s.Unit
+	}
+	return err
 }
 
 func heartbeat(tx *sql.Tx, t time.Time) error {

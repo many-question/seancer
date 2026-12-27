@@ -52,27 +52,19 @@ func (s *Store) wallet(tx *sql.Tx, uid string, now time.Time, live bool) (wallet
 	w.PostedBalance, w.settled = refill(w.PostedBalance, w.Cap, w.RefillAmount, w.settled, now, period)
 	w.NextRefillAt = w.settled.Add(period)
 	if live {
-		rows, err := tx.Query("SELECT c.seg_start_at,c.compute_per_min"+running+" AND c.user_id=?", uid)
+		units, err := runningUnits(tx, uid, now)
 		if err != nil {
 			return w, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var start string
-			var price float64
-			if err = rows.Scan(&start, &price); err != nil {
+		if s.relays != nil {
+			var remote int64
+			if err := tx.QueryRow(`SELECT coalesce(sum(running_u),0) FROM cluster_costs JOIN cluster_sources USING(instance_id)
+ WHERE user_id=? AND relay_name IS NOT NULL`, uid).Scan(&remote); err != nil {
 				return w, err
 			}
-			t, err := time.Parse(time.RFC3339Nano, start)
-			if err != nil {
-				return w, err
-			}
-			w.RunningCost += money(max(0, now.Sub(t).Seconds()) * price / 60)
+			units += remote
 		}
-		if err = rows.Err(); err != nil {
-			return w, err
-		}
-		w.RunningCost = money(w.RunningCost)
+		w.RunningCost = float64(units) / 1e6
 	}
 	w.Balance = money(w.PostedBalance - w.RunningCost)
 	w.InDebt, w.CanSubmit = w.Balance <= 0, w.Balance > 0
@@ -80,10 +72,19 @@ func (s *Store) wallet(tx *sql.Tx, uid string, now time.Time, live bool) (wallet
 }
 
 func (s *Store) Wallet(tx *sql.Tx, uid string, now time.Time) (*proto.BudgetUsage, error) {
+	if s.Managed {
+		return s.managedWallet(tx, uid, now)
+	}
 	if !s.Budget.Enabled() {
 		return nil, nil
 	}
 	w, err := s.wallet(tx, uid, now, true)
+	if s.relays != nil && err == nil {
+		var disabled bool
+		if err = tx.QueryRow("SELECT disabled FROM users WHERE user_id=?", uid).Scan(&disabled); disabled {
+			w.CanSubmit = false
+		}
+	}
 	return &w.BudgetUsage, err
 }
 
@@ -92,6 +93,15 @@ func (w wallet) save(tx *sql.Tx, uid string) error {
 }
 
 func (s *Store) PostComputeCost(tx *sql.Tx, uid string, cost float64, now time.Time) error {
+	if s.Managed {
+		// Skip recovery of work that predated the first enrollment.
+		if s.meterUnit == "" {
+			return nil
+		}
+		_, err := tx.Exec(`INSERT INTO cluster_meter(user_id,closed_u) VALUES(?,?)
+ ON CONFLICT(user_id) DO UPDATE SET closed_u=closed_u+excluded.closed_u`, uid, micros(cost))
+		return err
+	}
 	if !s.Budget.Enabled() {
 		return nil
 	}
@@ -105,6 +115,9 @@ func (s *Store) PostComputeCost(tx *sql.Tx, uid string, cost float64, now time.T
 }
 
 func (s *Store) AdjustCredit(ctx context.Context, name, op string, amount float64) error {
+	if s.Managed {
+		return errors.New("wallet managed by entry gateway")
+	}
 	if !s.Budget.Enabled() {
 		return errors.New("budget disabled")
 	}
@@ -136,6 +149,9 @@ func (s *Store) AdjustCredit(ctx context.Context, name, op string, amount float6
 
 // Settle at the old rate before changing a user's refill policy.
 func (s *Store) UpdateBudget(ctx context.Context, name string, fields map[string]any) error {
+	if s.Managed {
+		return errors.New("wallet managed by entry gateway")
+	}
 	if !s.Budget.Enabled() {
 		return errors.New("budget disabled")
 	}

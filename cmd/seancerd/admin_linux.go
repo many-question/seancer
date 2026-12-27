@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 
@@ -56,8 +57,39 @@ func admin(ctx context.Context, c config.Config, db *store.Store, files *storage
 		if db.Budget.Enabled() {
 			if err := db.ReadTx(ctx, func(tx *sql.Tx) error {
 				b, err := db.Wallet(tx, uid, store.Now())
+				if err != nil {
+					return err
+				}
 				result["budget"] = b
-				return err
+				if c.Server.ClusterWallet {
+					rows, err := tx.Query("SELECT relay_name FROM cluster_sources WHERE relay_name IS NOT NULL AND synced_at>=?", store.Stamp(store.Now().Add(-store.GateTTL)))
+					if err != nil {
+						return err
+					}
+					defer rows.Close()
+					fresh := map[string]bool{}
+					for rows.Next() {
+						var n string
+						if err = rows.Scan(&n); err != nil {
+							return err
+						}
+						fresh[n] = true
+					}
+					if err = rows.Err(); err != nil {
+						return err
+					}
+					var stale []string
+					for _, r := range c.Relays {
+						if !r.Disabled && !fresh[r.Name] {
+							stale = append(stale, r.Name)
+						}
+					}
+					slices.Sort(stale)
+					if len(stale) > 0 {
+						result["stale_relays"] = stale
+					}
+				}
+				return nil
 			}); err != nil {
 				return err
 			}

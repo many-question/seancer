@@ -161,6 +161,9 @@ func routes(c config.Config, db *store.Store, files *storage.Files, registry *ki
 			fail(w, err)
 			return
 		}
+		if grant, ok := r.Context().Value(budgetHeader{}).(store.Grant); ok {
+			out.Budget = &grant.Budget
+		}
 		send(w, 200, out)
 	})
 	mux.HandleFunc("GET /v1/files", func(w http.ResponseWriter, r *http.Request) {
@@ -214,9 +217,13 @@ func routes(c config.Config, db *store.Store, files *storage.Files, registry *ki
 		}
 		send(w, 200, proto.DeleteResponse{Deleted: true})
 	})
-	mux.HandleFunc("/v1/relays/{name}/v1/{path...}", relayHandler(c))
+	mux.HandleFunc("/v1/relays/{name}/v1/{path...}", relayHandler(c, db))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { fail(w, sql.ErrNoRows) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if db.Managed && r.URL.Path == syncPath {
+			syncWorker(w, r, c, db, admission)
+			return
+		}
 		u, err := authenticate(r, c.Gateway, db, files)
 		if errors.Is(err, sql.ErrNoRows) || (u.TaskID != "" && r.Method == "POST" && r.URL.Path == "/v1/purge") {
 			unauthorized(w)
@@ -225,6 +232,13 @@ func routes(c config.Config, db *store.Store, files *storage.Files, registry *ki
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		if db.Managed && len(r.Header.Values(gatewayKey)) > 0 && len(r.Header.Values(gatewayBudget)) > 0 {
+			r, err = applyGrant(r, u, db, admission)
+			if err != nil {
+				reject(w, proto.BadRequest, err.Error(), "")
+				return
+			}
 		}
 		// Reject ambiguous paths before ServeMux can issue a cleaning redirect.
 		p := r.URL.Path

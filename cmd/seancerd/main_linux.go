@@ -65,7 +65,9 @@ func run(args []string) error {
 		return err
 	}
 	defer db.Close()
-	db.Budget, db.Unit = c.Budget, c.Price.Unit
+	if err = db.Configure(c); err != nil {
+		return err
+	}
 	files := storage.New(db, c.Server.DataRoot, c.Limits.Upload)
 	if rest[0] == "admin" {
 		if err = files.Identity(); err != nil {
@@ -115,6 +117,8 @@ func run(args []string) error {
 	}
 	handler := api.Start(c, db, files, registry, a, b)
 	defer handler.Close()
+	stopSync := handler.StartClusterSync(ctx, c, db)
+	defer stopSync()
 	return serve(ctx, ln, handler, db)
 }
 

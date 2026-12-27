@@ -135,3 +135,17 @@ CREATE TABLE IF NOT EXISTS pending_fs_ops (
  payload_json TEXT NOT NULL, created_at TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_pending_user ON pending_fs_ops(user_id,op_id);
+
+CREATE TABLE IF NOT EXISTS cluster_meter (
+ user_id TEXT PRIMARY KEY REFERENCES users(user_id),
+ closed_u INTEGER NOT NULL DEFAULT 0 CHECK(closed_u>=0)
+) STRICT;
+CREATE TABLE IF NOT EXISTS cluster_sources (
+ instance_id TEXT PRIMARY KEY, relay_name TEXT UNIQUE, unit TEXT NOT NULL, synced_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS cluster_costs (
+ instance_id TEXT NOT NULL REFERENCES cluster_sources(instance_id), user_id TEXT NOT NULL REFERENCES users(user_id),
+ posted_u INTEGER NOT NULL DEFAULT 0, running_u INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(instance_id,user_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_cluster_costs_user ON cluster_costs(user_id);

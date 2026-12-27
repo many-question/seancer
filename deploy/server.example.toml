@@ -2,6 +2,9 @@
 listen = "127.0.0.1:8080"
 internal_url = "http://127.0.0.1:8080"
 data_root = "/var/lib/seancer"
+# Set true on both sides only. Entry: enable relays + budget, no gateway.
+# Workers: enable gateway only, omit budget. Use the same price.unit everywhere.
+cluster_wallet = false
 
 # Optional per-user compute credits, in the node price unit.
 # [budget]

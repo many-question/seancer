@@ -65,6 +65,9 @@ func checkLimits(l store.UserLimits, r proto.Resources) error {
 }
 
 func creditMessage(b *proto.BudgetUsage) string {
+	if b.NextRefillAt.IsZero() {
+		return "waiting for compute credit: gateway sync unavailable"
+	}
 	return fmt.Sprintf("waiting for compute credit: balance %.6f %s, next refill %.6f at %s", b.Balance, b.Unit, b.RefillAmount, store.Stamp(b.NextRefillAt))
 }
 func (a *Admission) checkCredit(tx *sql.Tx, uid string, now time.Time) error {
@@ -102,7 +105,7 @@ func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Qu
 		return q, err
 	}
 	q.StartNow = a.Ledger.CanStartNow(uid, r.Mode, r.Resources, limits)
-	if a.db.Budget.Enabled() || q.StartNow && r.Mode == proto.Batch {
+	if a.db.Managed || a.db.Budget.Enabled() || q.StartNow && r.Mode == proto.Batch {
 		if err = a.db.ReadTx(ctx, func(tx *sql.Tx) error {
 			if err := a.checkCredit(tx, uid, store.Now()); err != nil {
 				return err
@@ -158,8 +161,8 @@ func (a *Admission) consume(tx *sql.Tx, uid string, r proto.TaskRequest, count i
 	q := proto.QuoteSnapshot{ID: r.Quote}
 	var expiry string
 	err := tx.QueryRow(`UPDATE quotes SET used_tasks=used_tasks+? WHERE quote_id=? AND user_id=? AND expires_at>? AND used_tasks<=max_tasks-?
- AND kind=? AND kind_version IS ? AND mode=? AND cpu=? AND memory_mb=? AND max_runtime_s=?
- RETURNING expires_at,max_tasks,price_unit,compute_per_min`, count, r.Quote, uid, store.Stamp(now), count, r.Kind, r.KindVersion, r.Mode, r.Resources.CPU, r.Resources.MemoryMB, r.Resources.MaxRuntimeS).Scan(&expiry, &q.MaxTasks, &q.Price.Unit, &q.Price.ComputePerMin)
+ AND price_unit=? AND kind=? AND kind_version IS ? AND mode=? AND cpu=? AND memory_mb=? AND max_runtime_s=?
+ RETURNING expires_at,max_tasks,price_unit,compute_per_min`, count, r.Quote, uid, store.Stamp(now), count, a.c.Price.Unit, r.Kind, r.KindVersion, r.Mode, r.Resources.CPU, r.Resources.MemoryMB, r.Resources.MaxRuntimeS).Scan(&expiry, &q.MaxTasks, &q.Price.Unit, &q.Price.ComputePerMin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, reject(proto.QuoteInvalid, "quote unavailable, expired, exhausted or incompatible with task")
 	}
