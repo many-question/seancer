@@ -185,6 +185,7 @@ func (c *command) parseRequest(req router.Request, m object) (router.Request, er
 		}
 		delete(m, "route")
 	}
+	req.Route.Spread = req.Route.Spread || c.has("spread")
 	if c.has("server") {
 		req.Route.Server = c.get("server")
 	}
@@ -234,6 +235,9 @@ func (c *command) submit(ctx context.Context) (object, error) {
 func (c *command) submitRequest(ctx context.Context, req router.Request) (object, error) {
 	if c.name == "plan" {
 		p, e := c.Plan(ctx, req)
+		if p.Spread != nil {
+			return object{"placements": p.Spread.Placements, "uploads_by_server": p.Spread.UploadsByServer, "task_servers": p.Spread.TaskServers}, e
+		}
 		data := object{"placement": p}
 		for _, candidate := range p.Candidates {
 			if candidate.Server == p.Server {
@@ -244,6 +248,19 @@ func (c *command) submitRequest(ctx context.Context, req router.Request) (object
 		return data, e
 	}
 	res, err := c.Router.Run(ctx, req)
+	if len(res.Pending) > 0 {
+		items := map[string]object{}
+		for name, h := range res.Handles {
+			if t := res.Tasks[name]; t.ID != "" {
+				item := c.report(ctx, res, name, nil)
+				item["exit_code"] = router.TaskExitCode(t)
+				items[name] = item
+			} else {
+				items[name] = object{"handle": h}
+			}
+		}
+		return object{"partial": true, "tasks": items, "pending": res.Pending, "failed_server": res.FailedServer}, err
+	}
 	if e, ok := err.(*router.Error); ok && e.Code == "not_found" && len(res.Handles) > 0 {
 		err = &router.Error{Exit: 5, Code: "idempotency_deleted", Message: "previously accepted task is no longer available"}
 	}

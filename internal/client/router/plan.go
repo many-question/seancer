@@ -26,6 +26,10 @@ func (r *Router) Plan(ctx context.Context, req Request) (Placement, error) {
 		return Placement{}, fail(2, "bad_request", err)
 	}
 	defer j.close()
+	if req.Route.Spread {
+		plan, err := r.spread(ctx, j)
+		return Placement{Spread: plan}, classify(err)
+	}
 	p, _, err := r.place(ctx, j)
 	return p, classify(err)
 }
@@ -169,6 +173,10 @@ func (c *Candidate) filter(ctx context.Context, r *Router, j *job) error {
 		}
 		if n == j.names[0] {
 			c.Resources = *res
+			if cap := c.info.Capacity; cap != nil {
+				c.TotalSlots = new(min(cap.TotalCPU/res.CPU, cap.TotalMemoryMB/res.MemoryMB))
+				c.FreeSlots = new(min(cap.FreeCPU/res.CPU, cap.FreeMemoryMB/res.MemoryMB))
+			}
 		}
 		t.After = slices.Clone(t.After)
 		t.Inputs = maps.Clone(t.Inputs)
@@ -178,14 +186,21 @@ func (c *Candidate) filter(ctx context.Context, r *Router, j *job) error {
 }
 
 func (r *Router) candidates(ctx context.Context, j *job) (Placement, []*Candidate, error) {
-	p := Placement{Strategy: j.route.Strategy}
+	probes, err := r.probes(ctx, j)
+	if err != nil {
+		return Placement{}, nil, err
+	}
+	return r.evaluate(ctx, j, probes)
+}
+
+func (r *Router) probes(ctx context.Context, j *job) ([]*Candidate, error) {
+	var probes []*Candidate
 	var wg sync.WaitGroup
-	servers := map[string]*Candidate{}
+
 	probeAll := func(list []config.Server) {
 		for _, s := range list {
-			c := &Candidate{Server: s.Name, Tasks: map[string]proto.TaskRequest{}, inputs: map[string][]state.Input{}}
-			servers[s.Name] = c
-			p.Candidates = append(p.Candidates, c)
+			c := &Candidate{Server: s.Name}
+			probes = append(probes, c)
 			if s.Disabled {
 				c.exclude("disabled", "disabled")
 				continue
@@ -201,9 +216,23 @@ func (r *Router) candidates(ctx context.Context, j *job) (Placement, []*Candidat
 	probeAll(r.Config.Servers)
 	relays, err := r.Relays(ctx, r.Config.Servers)
 	if err != nil {
-		return p, nil, err
+		return nil, err
 	}
 	probeAll(relays)
+	return probes, nil
+}
+
+// Each component gets its own mutable tasks, exclusions and quote decisions.
+func (r *Router) evaluate(ctx context.Context, j *job, probes []*Candidate) (Placement, []*Candidate, error) {
+	p := Placement{Strategy: j.route.Strategy}
+	servers := map[string]*Candidate{}
+	for _, probe := range probes {
+		c := *probe
+		c.Tasks = map[string]proto.TaskRequest{}
+		c.inputs = map[string][]state.Input{}
+		servers[c.Server] = &c
+		p.Candidates = append(p.Candidates, &c)
+	}
 	var ready []*Candidate
 	var missing []string
 	complete := false
@@ -224,6 +253,7 @@ func (r *Router) candidates(ctx context.Context, j *job) (Placement, []*Candidat
 			continue
 		}
 		complete = true
+		pin := c.pinned
 		if err := r.inputs(ctx, j, c, servers); err != nil {
 			if ExitCode(err) == 2 {
 				return p, nil, err
@@ -231,21 +261,10 @@ func (r *Router) candidates(ctx context.Context, j *job) (Placement, []*Candidat
 			c.exclude("locality", err)
 			continue
 		}
-		u := c.usage.Storage
-		quota := u.QuotaBytes
-		if quota == 0 {
-			quota = c.info.Limits.StorageBytes
+		if j.req.Route.Spread && pin != nil {
+			c.pinned = pin
 		}
-		if quota > 0 && c.Uploads.Bytes > 0 && c.Uploads.Bytes > quota-u.UsedBytes {
-			c.exclude("storage", "insufficient quota")
-			continue
-		}
-		for _, it := range c.Uploads.Items {
-			if !it.Skip && exceeds(it.Size, c.info.Limits.MaxUploadBytes) {
-				c.exclude("over_limit", "max_upload_bytes")
-			}
-		}
-		if c.Excluded == "" {
+		if c.storageFits() {
 			ready = append(ready, c)
 		}
 	}
@@ -442,7 +461,9 @@ func (r *Router) inputs(ctx context.Context, j *job, c *Candidate, servers map[s
 					return fail(2, "input_changed", "missing or changed sha256: "+rec.Source)
 				}
 			}
-			if f.Name != "" {
+			if f.Name != "" && j.req.Route.Spread {
+				c.prepared = append(c.prepared, preparedInput{n, key, f})
+			} else if f.Name != "" {
 				if !listed {
 					c.Uploads, err = pack.Plan(ctx, c.client)
 					if err != nil {
@@ -461,4 +482,22 @@ func (r *Router) inputs(ctx context.Context, j *job, c *Candidate, servers map[s
 		c.Tasks[n] = t
 	}
 	return nil
+}
+
+func (c *Candidate) storageFits() bool {
+	u := c.usage.Storage
+	quota := u.QuotaBytes
+	if quota == 0 {
+		quota = c.info.Limits.StorageBytes
+	}
+	if quota > 0 && c.Uploads.Bytes > 0 && c.Uploads.Bytes > quota-u.UsedBytes {
+		c.exclude("storage", "insufficient quota")
+		return false
+	}
+	for _, it := range c.Uploads.Items {
+		if !it.Skip && exceeds(it.Size, c.info.Limits.MaxUploadBytes) {
+			c.exclude("over_limit", "max_upload_bytes")
+		}
+	}
+	return c.Excluded == ""
 }

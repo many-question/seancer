@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/many-question/seancer/internal/client/api"
@@ -118,6 +119,13 @@ func WithSuffix(name, suffix string) string {
 		}
 	}
 	return strings.TrimSuffix(name, ext) + "-" + suffix + ext
+}
+
+// Clone isolates speculative filename allocation from the selected plan.
+func (p UploadPlan) Clone() UploadPlan {
+	p.Items = slices.Clone(p.Items)
+	p.existing = slices.Clone(p.existing)
+	return p
 }
 
 func (p *UploadPlan) Add(f File) (string, error) {

@@ -1,7 +1,9 @@
 package spectre
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -177,6 +179,33 @@ func TestFetch(t *testing.T) {
 			if len(data) == 0 || file == "sim.spectre.log" && (!bytes.Contains(data, []byte("Version 26.1")) || !bytes.Contains(data, []byte("2 warnings"))) {
 				t.Fatal(file)
 			}
+		}
+	}
+
+	must(t, os.WriteFile("recover.scs", []byte("// exit=139\n"), 0600))
+	task := run(0, "run", "sim.spectre", "--mode", "call", "--in", "netlist=recover.scs", "--set", "resources.max_runtime_s=60")
+	result := run(0, "result", task["handle"].(string), "--fetch", "all", "-o", "recover")
+	summary := result["summary"].(map[string]any)
+	if result["state"] != "succeeded" || summary["teardown_sigsegv"] != true || summary["raw_exit_code"] != float64(139) {
+		t.Fatal(result)
+	}
+	file, err := os.Open("recover/raw.tar.gz")
+	must(t, err)
+	defer file.Close()
+	gz, err := gzip.NewReader(file)
+	must(t, err)
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		h, e := tr.Next()
+		must(t, e)
+		if h.Name == "raw/tran.tran" {
+			b, e := io.ReadAll(tr)
+			must(t, e)
+			if string(b) != "wave" {
+				t.Fatal(string(b))
+			}
+			break
 		}
 	}
 }

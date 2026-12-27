@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -20,9 +19,7 @@ func (c *command) report(ctx context.Context, res router.Result, name string, er
 	if tr, e := c.State.Tracked(ctx, h); e == nil {
 		res.RunID = tr.RunID
 		if p.Server == "" {
-			if run, e := c.State.GetRun(ctx, tr.RunID); e == nil {
-				json.Unmarshal(run.ExplainJSON, &p)
-			}
+			p, _ = c.Explain(ctx, h)
 		}
 	}
 	if p.Server != server {

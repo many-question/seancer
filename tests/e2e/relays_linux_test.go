@@ -27,8 +27,8 @@ func TestRelays(t *testing.T) {
 		check(t, os.WriteFile(d.conf, append(b, extra...), 0600))
 		d.serve()
 	}
-	configure(worker, "\n[gateway]\nenabled=true\nkey='internal'\n")
-	configure(gw, fmt.Sprintf("\n[[relays]]\nname='bb'\nurl=%q\ngateway_key='internal'\n", worker.url))
+	configure(worker, "\n[limits]\nmax_batch_submit=1\n[gateway]\nenabled=true\nkey='internal'\n")
+	configure(gw, fmt.Sprintf("\n[limits]\nmax_batch_submit=1\n[[relays]]\nname='bb'\nurl=%q\ngateway_key='internal'\n", worker.url))
 	info, e := gw.Info(t.Context())
 	check(t, e)
 	if len(info.Features) != 1 || info.Features[0] != "relays" || len(info.Relays) != 1 || info.Relays[0].Name != "bb" {
@@ -136,4 +136,27 @@ func TestRelays(t *testing.T) {
 	h = cli.run(4, "run", "echo", "--server", "bb", "--set", "sleep_s=15", "--wait", "0")["handle"].(string)
 	cli.run(0, "cancel", h)
 	cli.run(6, "wait", h)
+
+	// With a one-task batch limit on each node this workflow must use both.
+	check(t, os.WriteFile(filepath.Join(dir, "spread.yaml"), []byte("tasks:\n  first:\n    kind: echo\n  second:\n    kind: echo\n"), 0600))
+	cli.run(3, "plan", "-f", "spread.yaml")
+	plan := cli.run(0, "plan", "--spread", "-f", "spread.yaml")
+	if len(plan["placements"].([]any)) != 2 || len(plan["uploads_by_server"].(obj)) != 2 {
+		t.Fatal(plan)
+	}
+	spread := cli.run(0, "run", "--spread", "-f", "spread.yaml", "--wait", "10s", "--run-id", "relay-spread")
+	seen := map[string]bool{}
+	for _, v := range spread["tasks"].(obj) {
+		item := v.(obj)
+		handle := item["handle"].(string)
+		node, _, _ := strings.Cut(handle, "/")
+		seen[node] = true
+		if item["placement"].(obj)["server"] != node || cli.run(0, "explain", handle)["placement"].(obj)["server"] != node {
+			t.Fatal(item)
+		}
+		cli.run(0, "result", handle)
+	}
+	if !seen["gw"] || !seen["bb"] {
+		t.Fatal(seen)
+	}
 }

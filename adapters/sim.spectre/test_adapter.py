@@ -6,6 +6,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 
@@ -148,6 +149,36 @@ class AdapterTest(unittest.TestCase):
         self.config.write_text(json.dumps(self.catalog))
         self.reject({"pdk": "example28"}, "absolute directory")
 
+    def test_teardown(self):
+        for marker, code in (("exit=139", 139), ("sigsegv", -11)):
+            self.src.write_text("// " + marker)
+            for save in (True, False):
+                data = self.simulate(dict(save_raw=save, format="nutascii" if code < 0 else "psfxl"))
+                summary = data["summary"]
+                self.assertEqual((summary["exit_code"], summary["raw_exit_code"]), (code, code))
+                self.assertTrue(summary["teardown_sigsegv"])
+                self.assertEqual(data["verdict"], "none")
+                self.assertIn("teardown SIGSEGV", (self.work / "sim.spectre.log").read_text())
+                self.assertFalse((self.work / "raw").exists())
+                self.assertEqual("raw_archive" in data["outputs"], save)
+                if save:
+                    with tarfile.open(str(self.work / "raw.tar.gz")) as tar:
+                        self.assertEqual(tar.extractfile("raw" if code < 0 else "raw/tran.tran").read(), b"wave")
+
+    def test_reject_incomplete(self):
+        cases = ["exit=139 " + x for x in ("no-completion", "one-error", "counts-only", "late-error", "late-fatal",
+                 "late-count", "empty-raw", "zero-raw", "missing-raw", "link-raw", "nested-link")]
+        for case in cases + ["exit=137", "exit=143", "exit=134", "exit=7"]:
+            with self.subTest(case=case):
+                self.src.write_text("// " + case)
+                proc = self.launch({})
+                proc.communicate(timeout=10)
+                self.assertNotEqual(proc.returncode, 0)
+                data = json.loads((self.work / "result.json").read_text())
+                self.assertNotIn("teardown_sigsegv", data["summary"])
+                self.assertFalse((self.work / "raw.tar.gz").exists())
+                self.assertFalse((self.work / "raw").exists())
+
     def test_live_and_failure(self):
         self.src.write_text("// wait-for-test")
         proc = self.launch({})
@@ -163,6 +194,24 @@ class AdapterTest(unittest.TestCase):
         self.assertIn(b"status 7", out)
         s = json.loads((self.work / "result.json").read_text())["summary"]
         self.assertEqual((s["exit_code"], s["errors"]), (7, 1))
+
+    def test_archive_failure_preserves_raw(self):
+        sys.path.insert(0, str(HERE))
+        import run as adapter_run
+        prev = os.getcwd()
+        self.addCleanup(os.chdir, prev)
+        for candidate in (False, True):
+            with self.subTest(candidate=candidate):
+                work = self.base / ("enospc_" + str(candidate))
+                raw_dir = work / "raw"
+                raw_dir.mkdir(parents=True)
+                (raw_dir / "tran.tran").write_bytes(b"wave")
+                os.chdir(str(work))
+                with mock.patch.object(tarfile.TarFile, "add", side_effect=OSError("No space left on device")):
+                    with self.assertRaises(OSError):
+                        adapter_run.archive_raw(True, candidate, {})
+                self.assertTrue((raw_dir / "tran.tran").is_file())
+                self.assertFalse((work / "raw.tar.gz").exists())
 
 
 if __name__ == "__main__":

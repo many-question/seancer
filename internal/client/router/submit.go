@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 // Keep source references separate from the exact wire body. The former
 // are needed for digest checks and the latter must never be rebuilt.
 type record struct {
+	SpreadName string `json:",omitempty"`
 	// The original placement is shared in runs. Successors keep their own decision.
 	RetryPlacement *Placement `json:",omitempty"`
 	Task           proto.TaskRequest
@@ -38,6 +40,7 @@ type record struct {
 }
 
 type metadata struct {
+	spread    *frozenSpread
 	Records   map[string]record
 	Root      string
 	Placement Placement
@@ -57,37 +60,7 @@ func (a *claim) prepare(ctx context.Context, j *job, c *Candidate, p Placement) 
 	if err != nil {
 		return m, err
 	}
-	for _, n := range j.names {
-		t, e := j.tasks[n], j.settings[n]
-		t.Inputs = maps.Clone(t.Inputs)
-		t.Resources, t.KindVersion = c.Tasks[n].Resources, c.Tasks[n].KindVersion
-		for _, v := range c.inputs[n] {
-			if v.Kind == "data" {
-				in := t.Inputs[v.Name]
-				in.File = v.Source
-				t.Inputs[v.Name] = in
-			}
-		}
-		old := j.previous[n]
-		rec := record{
-			Task: t, Extensions: t.Extensions, RunID: a.id, Server: c.Server, Instance: s.InstanceID, User: s.UserName,
-			Route: e.Override, NoRewrite: j.req.NoRefRewrite, Inputs: c.inputs[n], Handle: old.Handle,
-			Attempt: old.Attempt + 1, MaxAttempts: e.Retry.MaxAttempts, Switch: e.Retry.SwitchServer,
-			Affinity: affinity(e), TTL: e.Routing.Affinity.TTL,
-		}
-		if j.req.Tasks != nil {
-			rec.BatchExtensions = j.req.Extensions
-		}
-		if a.retry != nil {
-			rec.RunID = old.RunID
-			rec.MaxAttempts, rec.Switch = old.MaxAttempts, old.Switch
-			rec.NoRewrite = old.NoRewrite
-			if old.Handle == a.id {
-				m.Root = n
-			}
-		}
-		m.Records[n] = rec
-	}
+	a.records(j, c, &m)
 	if a.retry != nil && a.LimitCallWait {
 		budget := Request{LimitCallWait: true, Wait: time.Until(a.deadline)}
 		if err := budget.checkBudget(m.Records[m.Root].Task); err != nil {
@@ -251,6 +224,9 @@ func (a *claim) submit(ctx context.Context, req Request, prev map[string]record)
 		return res, fail(2, "bad_request", err)
 	}
 	defer j.close()
+	if req.Route.Spread {
+		return a.startSpread(ctx, j)
+	}
 	if err := req.checkBudget(j.tasks[""]); err != nil {
 		return res, err
 	}
@@ -476,12 +452,12 @@ func (a *claim) finish(ctx context.Context, m metadata, tasks map[string]proto.T
 		}
 		tracked = append(tracked, tr)
 	}
-	if a.retry == nil {
+	if a.retry == nil && m.spread == nil {
 		a.run.HandleJSON, _ = json.Marshal(res.Handles)
 		a.run.ExplainJSON, _ = json.Marshal(res.Placement)
 		a.run.TaskVersion = tasks[m.Root].Version
 		a.run.Status = "accepted"
-	} else {
+	} else if a.retry != nil {
 		a.retry.NewHandle = res.Handles[m.Root]
 		a.retry.Status = "accepted"
 	}
@@ -493,6 +469,9 @@ func (a *claim) finish(ctx context.Context, m metadata, tasks map[string]proto.T
 		}
 		t := v.Task
 		quotes = append(quotes, state.CachedQuote{Quote: proto.Quote{QuoteSnapshot: q, Kind: t.Kind, KindVersion: t.KindVersion, Mode: t.Mode, Resources: t.Resources}, Remaining: q.MaxTasks - 1})
+	}
+	if m.spread != nil {
+		return res, a.finishPart(ctx, m.spread, res.Handles, tracked, aff, quotes)
 	}
 	if err := a.State.Finish(ctx, a.run, a.retry, tracked, aff, quotes); err != nil {
 		return res, err
@@ -521,6 +500,11 @@ func (r Router) Run(ctx context.Context, req Request) (Result, error) {
 		err = json.Unmarshal(a.run.HandleJSON, &res.Handles)
 		if err == nil {
 			err = json.Unmarshal(a.run.ExplainJSON, &res.Placement)
+		}
+	} else if a.run.Status == "spread" || strings.HasPrefix(a.run.Status, "spread:blocked:") {
+		var frozen frozenSpread
+		if err = json.Unmarshal(a.run.SpecJSON, &frozen); err == nil {
+			res, err = a.resumeSpread(ctx, &frozen)
 		}
 	} else {
 		res, err = a.submit(ctx, req, nil)
@@ -553,6 +537,53 @@ func (r *Router) Explain(ctx context.Context, h string) (Placement, error) {
 			return p, err
 		}
 	}
+	if p.Spread != nil {
+		for _, part := range p.Spread.Placements {
+			if slices.Contains(part.Names, v.SpreadName) {
+				p = part
+				for _, candidate := range p.Candidates {
+					if candidate.Server == p.Server {
+						candidate.Tried = "accepted"
+					}
+				}
+				break
+			}
+		}
+	}
 	p.Resources = v.Task.Resources
 	return p, nil
+}
+
+func (a *claim) records(j *job, c *Candidate, m *metadata) {
+	for _, n := range j.names {
+		t, e := j.tasks[n], j.settings[n]
+		t.Inputs = maps.Clone(t.Inputs)
+		t.Resources, t.KindVersion = c.Tasks[n].Resources, c.Tasks[n].KindVersion
+		for _, v := range c.inputs[n] {
+			if v.Kind == "data" {
+				in := t.Inputs[v.Name]
+				in.File = v.Source
+				t.Inputs[v.Name] = in
+			}
+		}
+		old := j.previous[n]
+		rec := record{
+			Task: t, Extensions: t.Extensions, RunID: a.id, Server: c.Server, Instance: c.info.InstanceID, User: c.info.User,
+			Route: e.Override, NoRewrite: j.req.NoRefRewrite, Inputs: c.inputs[n], Handle: old.Handle,
+			Attempt: old.Attempt + 1, MaxAttempts: e.Retry.MaxAttempts, Switch: e.Retry.SwitchServer,
+			Affinity: affinity(e), TTL: e.Routing.Affinity.TTL,
+		}
+		if j.req.Tasks != nil {
+			rec.BatchExtensions = j.req.Extensions
+		}
+		if a.retry != nil {
+			rec.RunID = old.RunID
+			rec.MaxAttempts, rec.Switch = old.MaxAttempts, old.Switch
+			rec.NoRewrite = old.NoRewrite
+			if old.Handle == a.id {
+				m.Root = n
+			}
+		}
+		m.Records[n] = rec
+	}
 }

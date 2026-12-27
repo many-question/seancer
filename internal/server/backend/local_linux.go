@@ -280,7 +280,7 @@ func (l *LocalBackend) Start(s Spec) (Run, error) {
 		if g != "" {
 			killErr := g.kill()
 			usage, sampleErr := g.usage()
-			p.usage = usage
+			p.merge(usage)
 			backendErr = errors.Join(killErr, sampleErr)
 		} else if state := cmd.ProcessState; state != nil {
 			p.usage.CPUSeconds = max(p.usage.CPUSeconds, (state.UserTime() + state.SystemTime()).Seconds())
@@ -321,31 +321,14 @@ func (l *LocalBackend) SampleUsage(h Handle) Usage {
 	default:
 	}
 	if g := l.taskGroup(h.DispatchID); g != "" {
-		if u, err := g.usage(); err == nil {
-			p.usage = u
-		}
+		u, _ := g.usage()
+		p.merge(u)
 		return p.usage
 	}
-	entries, _ := os.ReadDir("/proc")
 	var pages, ticks int64
-	for _, e := range entries {
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil {
-			continue
-		}
-		fields := stat(pid)
-		if len(fields) < 20 || fields[2] != strconv.Itoa(p.pid) {
-			continue
-		}
-		for _, n := range fields[11:15] {
-			v, _ := strconv.ParseInt(n, 10, 64)
-			ticks += v
-		}
-		b, _ := os.ReadFile("/proc/" + e.Name() + "/statm")
-		if f := strings.Fields(string(b)); len(f) > 1 {
-			n, _ := strconv.ParseInt(f[1], 10, 64)
-			pages += n
-		}
+	for _, m := range members(p.pid, p.ref) {
+		pages += m.pages
+		ticks += m.ticks
 	}
 	// Linux amd64 exports /proc CPU time in USER_HZ (100 ticks/s).
 	p.usage.CPUSeconds = max(p.usage.CPUSeconds, float64(ticks)/100)
@@ -374,14 +357,17 @@ func (l *LocalBackend) Cancel(h Handle, _ Condition) Stop {
 				return Stop{}
 			}
 		} else {
-			syscall.Kill(-p.pid, syscall.SIGTERM)
-			grace := l.Grace
-			if grace <= 0 {
-				grace = 5 * time.Second
+			if l.taskGroup(h.DispatchID) == "" {
+				if l.stopBasic(p.pid, p.ref) != nil {
+					return Stop{}
+				}
+				<-p.exited
+				return Stop{StoppedAfterStart, p.started, p.usage}
 			}
+			syscall.Kill(-p.pid, syscall.SIGTERM)
 			select {
 			case <-p.exited:
-			case <-time.After(grace):
+			case <-time.After(l.grace()):
 				syscall.Kill(-p.pid, syscall.SIGKILL)
 				<-p.exited
 			}
@@ -393,7 +379,9 @@ func (l *LocalBackend) Cleanup(h Handle) error {
 	if v, ok := l.active.LoadAndDelete(h.DispatchID); ok {
 		p := v.(*process)
 		<-p.exited
-		syscall.Kill(-p.pid, syscall.SIGKILL)
+		if cur, err := current(p.pid, "", ""); err != nil || cur.ref() == p.ref {
+			syscall.Kill(-p.pid, syscall.SIGKILL)
+		}
 	}
 	if g := l.taskGroup(h.DispatchID); g != "" {
 		if err := g.remove(); err != nil {

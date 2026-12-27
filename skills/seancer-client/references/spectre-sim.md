@@ -19,7 +19,7 @@ This document strictly matches the server-side `sim.spectre` (version `1`, requi
 | `format` | `"psfxl"` \| `"psfascii"` \| `"psfbin"` \| `"nutbin"` \| `"nutascii"` \| `"sst2"` | `"psfxl"` | Waveform output format (`-format <format>`) |
 | `entry` | string (relative path, no `..` or `\`) | Auto-inferred | **Allowed only when `netlist` is a directory or archive**; passing `entry` for a single-file input returns an error |
 | `vars` | object `{identifier: number \| string}` | `{}` | Injects top-level `parameters <k>=<v>`. Keys match `^[A-Za-z_][A-Za-z0-9_]*$`; values must be finite numbers, numeric literals with optional unit suffixes (e.g., `"1.8"`, `"500n"`, `"-3e-3"`), or simple identifiers—**arithmetic expressions are not supported** |
-| `save_raw` | boolean | `true` | When `true` and exit is clean, packs non-empty waveforms into `raw.tar.gz` (`outputs.raw_archive`); set `false` to discard waveforms and save quota and archiving time |
+| `save_raw` | boolean | `true` | When `true` and exit is clean (or recovered after teardown SIGSEGV), packs non-empty waveforms into `raw.tar.gz` (`outputs.raw_archive`); set `false` to discard waveforms and save quota and archiving time |
 
 - **`call` Mode Runtime Limit Note**: `sim.spectre@1` sets `default_resources.max_runtime_s` to `300`, whereas server-side `call` mode caps are typically `60` seconds (and MCP `mcp.max_wait` defaults to `30` seconds). When using `--mode call` for sub-minute operating-point/DC queries, explicitly lower `--set resources.max_runtime_s=60` (`<= 30` under MCP). Use the default `batch` mode for any longer simulation.
 
@@ -122,7 +122,7 @@ Example payload submitted via MCP `seancer_run`:
 ## 5. Log Streaming, Structured `summary`, and Waveform Retrieval
 
 - **Live Logs & Result Summary**: stream `sim.spectre.log` during execution with `seancer logs <handle> --follow`. On success, `verdict` is always `"none"`, and `summary` echoes the configuration along with key diagnostics:
-  - `spectre_version` (e.g., `"26.1..."` or `null`), `exit_code` (`0`), `wall_time_s` (measured elapsed seconds);
+  - `spectre_version` (e.g., `"26.1..."` or `null`), `exit_code` (`0`, or original `139`/`-11` when recovered after a zero-error teardown SIGSEGV, accompanied by `raw_exit_code` and `teardown_sigsegv: true`), `wall_time_s` (measured elapsed seconds);
   - `errors`, `warnings` (error and warning counts parsed from the log), `analyses` (list of executed analysis names, e.g., `["dcOp", "tran1"]`), `raw_files` (number of archived waveform files).
 - **Download and Extract Waveforms (`raw_archive`)**:
   - `--fetch auto` only downloads outputs up to `client.auto_fetch` (default `1MiB`); for larger waveform archives, pass `--fetch all` or `--fetch raw_archive` explicitly:
@@ -132,6 +132,12 @@ Example payload submitted via MCP `seancer_run`:
   ```
 
 ---
+
+### Large-Circuit Noise Waveforms
+
+For large hierarchical circuits, `noise` analyses using `nutascii` still emit per-device noise contributions even with `save=selected`, inflating `raw.tar.gz`. When only total output and input-referred noise are needed, verify `save=lvlpub nestlvl=0` on the `noise` statement to keep required totals without per-device bloat. Prefer binary formats—the default `psfxl`, or `psfbin` / `nutbin`.
+
+When only diagnostics are needed, pass `--set save_raw=false` (this drops `raw` after simulation finishes and does not reduce runtime disk I/O). Fetch selectively with `seancer result "$HANDLE" --fetch log` or `--fetch raw_archive`.
 
 ## 6. Common Simulation Error Troubleshooting
 

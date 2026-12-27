@@ -467,3 +467,63 @@ func TestCampaignRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanPressure(t *testing.T) {
+	r, a, b := fixture(t)
+	b.price = a.price
+	req := request()
+	want := func(server string) Placement {
+		t.Helper()
+		p, err := r.Plan(t.Context(), req)
+		if err != nil || p.Server != server {
+			t.Fatal(p, err)
+		}
+		return p
+	}
+	a.info.HostLoad = &proto.HostLoad{CPUCount: 4, Load1: 3}
+	want("aa") // No shared telemetry.
+	b.info.HostLoad = &proto.HostLoad{CPUCount: 4, Load1: 1}
+	want("bb")
+	b.info.Capacity = &proto.Capacity{TotalCPU: 8, TotalMemoryMB: 1024, FreeCPU: 6, FreeMemoryMB: 64}
+	p := want("bb")
+	if *p.Candidates[1].TotalSlots != 4 || *p.Candidates[1].FreeSlots != 1 || p.Candidates[0].FreeSlots != nil {
+		t.Fatal(p.Candidates)
+	}
+	a.info.Capacity = &proto.Capacity{TotalCPU: 8, TotalMemoryMB: 1024, FreeCPU: 8, FreeMemoryMB: 1024}
+	want("aa")
+	b.info.Capacity.FreeMemoryMB = 1024
+	b.info.Capacity.FreeCPU = 1
+	want("aa")
+	b.info.Capacity.FreeCPU = 8
+	a.price = 0.5
+	want("aa")
+	a.price = b.price
+	req.Route.Strategy = "priority"
+	r.Config.Routing.Order = []string{"aa", "bb"}
+	want("aa")
+	req.Route.Strategy = "cheapest_available"
+	req.Route.Server = "aa"
+	want("aa")
+}
+
+func TestPlanPressureMixedThreeNodes(t *testing.T) {
+	r, a, b := fixture(t)
+	c := &host{info: a.info, kind: a.kind, unit: a.unit, price: a.price, now: a.now}
+	c.info.InstanceID = "cc"
+	srv := httptest.NewServer(c)
+	t.Cleanup(srv.Close)
+	r.Config.Servers = append(r.Config.Servers, config.Server{Name: "cc", URL: srv.URL, Key: "secret"})
+	b.price = a.price
+	a.info.HostLoad = &proto.HostLoad{CPUCount: 10, Load1: 9}
+	a.info.Capacity = &proto.Capacity{TotalCPU: 10, FreeCPU: 9, TotalMemoryMB: 1000, FreeMemoryMB: 900}
+	b.info.Capacity = &proto.Capacity{TotalCPU: 10, FreeCPU: 8, TotalMemoryMB: 1000, FreeMemoryMB: 800}
+	c.info.HostLoad = &proto.HostLoad{CPUCount: 10, Load1: 1}
+	c.info.Capacity = &proto.Capacity{TotalCPU: 10, FreeCPU: 8, TotalMemoryMB: 1000, FreeMemoryMB: 800}
+	p, err := r.Plan(t.Context(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Server != "aa" || !slices.Equal(p.Order, []string{"aa", "bb", "cc"}) {
+		t.Fatal(p.Order)
+	}
+}

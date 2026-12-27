@@ -1,10 +1,13 @@
 """Seancer Spectre 26.1 adapter. All paths below are relative to the task cwd."""
+from contextlib import ExitStack
 import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -205,11 +208,23 @@ def command(args, target):
     return cmd
 
 
+COMPLETE = re.compile(
+    r"spectre completes with\s+([0-9]{1,12}) errors?,\s*([0-9]{1,12}) warnings?"
+    r"(?:,\s*(?:and\s+)?[0-9]{1,12} notices?)?\.?", re.I)
+
+
 def diagnostics(stream, summary):
     # Only bounded tokens and counts go into the public summary, never log lines.
     analyses = []
+    clean_completion = continued = False
     for chunk in iter(lambda: stream.readline(65536), b""):
         line = chunk.decode("utf-8", "replace").strip()
+        complete = not continued and (len(chunk) < 65536 or chunk.endswith(b"\n")) and COMPLETE.fullmatch(line)
+        continued = not chunk.endswith(b"\n")
+        if complete:
+            clean_completion = int(complete[1]) == 0
+        elif re.match(r"(?:fatal|error)\b", line, re.I):
+            clean_completion = False
         version = re.match(r"(?:Spectre\s+)?Version\s+([0-9][0-9.]{0,48})", line, re.I)
         if version:
             summary["spectre_version"] = version.group(1)
@@ -224,33 +239,55 @@ def diagnostics(stream, summary):
         elif re.match(r"warning\b", line, re.I):
             summary["warnings"] += 1
     summary["analyses"] = analyses
+    return clean_completion
 
 
-def archive_raw(save, outputs):
-    require(not RAW.is_symlink(), "unexpected raw symlink")
-    if not RAW.exists():
-        return 0
+def archive_raw(save, candidate, outputs):
+    archive = Path("raw.tar.gz")
     count = 0
-    if save:
-        archive = Path("raw.tar.gz")
-        with tarfile.open(str(archive), "x:gz", compresslevel=1) as tar:
-            paths = RAW.rglob("*") if RAW.is_dir() else [RAW]
-            for path in paths:
-                require(not path.is_symlink(), "unexpected waveform symlink")
-                if path.is_dir():
-                    continue
-                require(path.is_file(), "invalid waveform file")
-                tar.add(str(path), recursive=False)
-                count += 1
-        if count:
-            outputs["raw_archive"] = str(archive)
-        else:
-            archive.unlink()
-    if RAW.is_dir():
+    nonempty = False
+    if RAW.is_symlink() and not candidate:
+        raise ValueError("unexpected raw symlink")
+    if not RAW.exists() and not RAW.is_symlink():
+        return 0, False
+    directory = not RAW.is_symlink() and RAW.is_dir()
+    created = False
+    if save or candidate:
+        try:
+            with ExitStack() as stack:
+                if save:
+                    tar = stack.enter_context(tarfile.open(str(archive), "x:gz", compresslevel=1))
+                    created = True
+                else:
+                    tar = None
+                for path in RAW.rglob("*") if directory else [RAW]:
+                    info = path.lstat()
+                    if stat.S_ISDIR(info.st_mode):
+                        continue
+                    if not stat.S_ISREG(info.st_mode):
+                        if not candidate:
+                            raise ValueError("invalid waveform file")
+                        nonempty = False
+                        break
+                    nonempty |= info.st_size > 0
+                    if tar:
+                        tar.add(str(path), recursive=False)
+                        count += 1
+        except BaseException:
+            if created and archive.exists():
+                archive.unlink()
+            raise
+        if save:
+            if count and (not candidate or nonempty):
+                outputs["raw_archive"] = str(archive)
+            else:
+                archive.unlink()
+                count = 0
+    if directory:
         shutil.rmtree(RAW)
-    else:
+    elif RAW.is_symlink() or RAW.exists():
         RAW.unlink()
-    return count
+    return count, candidate and nonempty
 
 
 def main():
@@ -278,11 +315,17 @@ def main():
                 code = proc.wait()
         summary.update(exit_code=code, wall_time_s=round(time.monotonic() - started, 3))
         log.seek(0)
-        diagnostics(log, summary)
-    summary["raw_files"] = archive_raw(args["save_raw"] and code == 0, outputs)
+        clean_completion = diagnostics(log, summary)
+        candidate = code in (139, -signal.SIGSEGV) and clean_completion and summary["errors"] == 0
+        summary["raw_files"], recover = archive_raw(args["save_raw"] and (code == 0 or candidate),
+                                                    candidate, outputs)
+        if recover:
+            summary.update(raw_exit_code=code, teardown_sigsegv=True)
+            log.write(("seancer: recovered completed waveform after Spectre teardown SIGSEGV "
+                       "(exit {})\n".format(code)).encode())
     with open("result.json", "x", encoding="utf-8") as f:
         json.dump({"verdict": "none", "summary": summary, "outputs": outputs}, f, allow_nan=False)
-    if code:
+    if code and not recover:
         sys.exit("Spectre exited with status {}".format(code))
 
 

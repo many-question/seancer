@@ -38,7 +38,12 @@ func (l *LocalBackend) Reap(h Handle) error {
 		}
 	}
 	if id.ref() == h.Ref && l.VerifyIdentity(h) {
-		if err = syscall.Kill(-id.PGID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		if l.taskGroup(h.DispatchID) == "" {
+			err = l.stopBasic(id.PID, h.Ref)
+		} else {
+			err = syscall.Kill(-id.PGID, syscall.SIGKILL)
+		}
+		if err != nil && !errors.Is(err, syscall.ESRCH) {
 			return err
 		}
 	}

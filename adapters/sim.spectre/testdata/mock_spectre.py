@@ -1,5 +1,8 @@
 #!/usr/bin/python3
 import json
+import os
+import resource
+import signal
 from pathlib import Path
 import sys
 import time
@@ -32,11 +35,40 @@ if "sim-error" in source:
     print("spectre completes with 1 error, 0 warnings, and 2 notices.", file=sys.stderr)
     sys.exit(7)
 raw = Path(args[args.index("-raw") + 1])
-if "nutascii" in args:
+if "missing-raw" in source:
+    pass
+elif "link-raw" in source:
+    raw.symlink_to(entry.resolve())
+elif "empty-raw" in source:
+    raw.mkdir()
+elif "zero-raw" in source:
+    raw.mkdir()
+    (raw / "zero").touch()
+elif "nutascii" in args:
     raw.write_text("wave")
 else:
     raw.mkdir()
     (raw / "tran.tran").write_text("wave")
     (raw / "nested").mkdir()
     (raw / "nested/index").write_text("info")
-print("spectre completes with 0 errors, 2 warnings, and 3 notices.", file=sys.stderr)
+if "nested-link" in source:
+    (raw / "bad").symlink_to(entry.resolve())
+if "one-error" in source:
+    print("spectre completes with 1 error, 2 warnings.")
+elif "counts-only" in source:
+    print("note: 0 errors, 2 warnings")
+elif "no-completion" not in source:
+    print("spectre completes with 0 errors, 2 warnings, and 3 notices.")
+if "late-error" in source:
+    print("ERROR: failed")
+elif "late-fatal" in source:
+    print("FATAL: failed")
+elif "late-count" in source:
+    print("spectre completes with 1 error, 2 warnings.")
+    print("0 errors, 2 warnings")
+sys.stdout.flush()
+if "sigsegv" in source:
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.kill(os.getpid(), signal.SIGSEGV)
+if "exit=" in source:
+    sys.exit(int(source.split("exit=")[1].split()[0]))

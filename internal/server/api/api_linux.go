@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -105,7 +108,16 @@ func routes(c config.Config, db *store.Store, files *storage.Files, registry *ki
 	mux.HandleFunc("POST /v1/purge", post)
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
 		u := user(r)
-		send(w, 200, c.Info(db.InstanceID, u.Name, u.Quota))
+		info := c.Info(db.InstanceID, u.Name, u.Quota)
+		capacity := admission.Ledger.Snapshot()
+		info.Capacity = &capacity
+		if raw, err := os.ReadFile("/proc/loadavg"); err == nil {
+			load := proto.HostLoad{CPUCount: int64(runtime.NumCPU())}
+			if _, err := fmt.Sscan(string(raw), &load.Load1, &load.Load5); err == nil {
+				info.HostLoad = &load
+			}
+		}
+		send(w, 200, info)
 	})
 	mux.HandleFunc("GET /v1/kinds", func(w http.ResponseWriter, r *http.Request) { send(w, 200, registry.List()) })
 	mux.HandleFunc("GET /v1/kinds/{kind}", func(w http.ResponseWriter, r *http.Request) {

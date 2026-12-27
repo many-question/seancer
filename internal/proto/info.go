@@ -48,7 +48,22 @@ var relayName = regexp.MustCompile(`^[A-Za-z0-9._-]{2,}$`)
 
 func ValidRelayName(s string) bool { return s != ".." && relayName.MatchString(s) }
 
+type HostLoad struct {
+	CPUCount int64   `json:"cpu_count"`
+	Load1    float64 `json:"load1"`
+	Load5    float64 `json:"load5"`
+}
+type Capacity struct {
+	TotalCPU      int64 `json:"total_cpu"`
+	FreeCPU       int64 `json:"free_cpu"`
+	TotalMemoryMB int64 `json:"total_memory_mb"`
+	FreeMemoryMB  int64 `json:"free_memory_mb"`
+	ReservedTasks int64 `json:"reserved_tasks"`
+}
+
 type Info struct {
+	HostLoad   *HostLoad      `json:"host_load,omitempty"`
+	Capacity   *Capacity      `json:"capacity,omitempty"`
 	Relays     []RelayInfo    `json:"relays,omitempty"`
 	InstanceID string         `json:"instance_id"`
 	Name       string         `json:"name"`

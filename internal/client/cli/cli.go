@@ -39,13 +39,13 @@ type command struct {
 	afterWrite  func() error
 }
 
-const submitFlags = "f in set mode after parent label wait run-id server exclude strategy no-ref-rewrite"
+const submitFlags = "spread f in set mode after parent label wait run-id server exclude strategy no-ref-rewrite"
 
 var options = map[string]string{
 	"ui": "listen panel exit-on-stdin-eof allow-origin", "mcp": "", "run": submitFlags, "plan": submitFlags, "servers": "accept", "kinds": "", "kind": "",
 	"status": "", "wait": "timeout any", "result": "fetch o", "logs": "tail follow", "explain": "", "emit": "task data", "cancel": "",
-	"ls": "state kind label server", "files": "o", "usage": "server since", "gc": "server uploads task-files dry-run",
-	"purge": "server all-servers cancel delete label yes", "events": "sub wait task server follow", "config": "effective url key-env key-cmd key key-stdin disabled replace",
+	"ls": "state kind label server", "files": "o", "usage": "server since", "gc": "server all-servers include-relays uploads task-files dry-run",
+	"purge": "server all-servers include-relays cancel delete label yes", "events": "sub wait task server follow", "config": "effective url key-env key-cmd key key-stdin disabled replace",
 }
 
 func invalid(v any) error            { return &router.Error{Exit: 2, Code: "bad_request", Message: fmt.Sprint(v)} }
@@ -72,6 +72,14 @@ func (c *command) parse(args []string) error {
 			}
 			continue
 		}
+		if a == "-h" || a == "--help" {
+			c.flags["help"] = []string{"true"}
+			continue
+		}
+		if a == "-r" && c.name == "files" && !c.has("r") {
+			c.flags["r"] = []string{"true"}
+			continue
+		}
 		if a == "--" {
 			c.args = append(c.args, args...)
 			break
@@ -93,13 +101,13 @@ func (c *command) parse(args []string) error {
 		if !slices.Contains(strings.Fields(options[c.name]), k) {
 			return invalid("unknown option " + a)
 		}
-		if slices.Contains(strings.Fields("any follow no-ref-rewrite dry-run all-servers cancel yes effective panel exit-on-stdin-eof key-stdin disabled replace"), k) {
+		if slices.Contains(strings.Fields("any follow spread no-ref-rewrite dry-run all-servers include-relays cancel yes effective panel exit-on-stdin-eof key-stdin disabled replace"), k) {
 			if inline {
 				return invalid(a)
 			}
 			v = "true"
 		} else if !inline {
-			if len(args) == 0 || strings.HasPrefix(args[0], "--") {
+			if len(args) == 0 || strings.HasPrefix(args[0], "--") || args[0] == "-h" {
 				return invalid("missing value for " + a)
 			}
 			v = args[0]
@@ -109,6 +117,18 @@ func (c *command) parse(args []string) error {
 			return invalid("invalid or repeated option " + a)
 		}
 		c.flags[k] = append(c.flags[k], v)
+	}
+	if c.has("r") && (len(c.args) == 0 || c.args[0] != "rm") {
+		return invalid("-r requires files rm")
+	}
+	if c.has("server") && c.has("all-servers") {
+		return invalid("choose --server or --all-servers")
+	}
+	if c.has("include-relays") && !c.has("all-servers") {
+		return invalid("--include-relays requires --all-servers and excludes --server")
+	}
+	if c.name == "" && c.has("help") {
+		return nil
 	}
 	if c.name == "--version" && len(c.args) == 0 {
 		return nil
@@ -123,6 +143,9 @@ func (c *command) parse(args []string) error {
 func Run(ctx context.Context, args []string, out, stderr io.Writer, tty bool, version, commit string) int {
 	c := &command{Router: &router.Router{}, flags: map[string][]string{}, out: out, stderr: stderr, text: tty && !slices.Contains(args, "--json")}
 	err := c.parse(args)
+	if err == nil && c.has("help") {
+		return c.help()
+	}
 	if err == nil && c.name == "--version" {
 		if c.text {
 			fmt.Fprintf(out, "seancer %s (commit %s)\n", version, commit)
@@ -299,19 +322,24 @@ func (c *command) connect(ctx context.Context, name string) (remote, error) {
 	if p, ok := c.probes[name]; ok {
 		return p.remote, p.err
 	}
-	if s, ok := c.Lookup(ctx, c.Config.Servers, name); ok {
-		token, err := s.Token(ctx)
-		if err != nil {
-			return remote{}, invalid(err)
-		}
-		r := remote{Client: api.New(s.URL, token, c.Transport), name: name}
-		r.info, err = r.Info(ctx)
-		if err != nil {
-			return r, err
-		}
-		return r, c.Bind(ctx, s, r.info, c.get("accept") == name)
+	s, ok := c.Lookup(ctx, c.Config.Servers, name)
+	if !ok {
+		return remote{}, invalid("unknown or disabled server " + name)
 	}
-	return remote{}, invalid("unknown or disabled server " + name)
+	return c.probe(ctx, s)
+}
+
+func (c *command) probe(ctx context.Context, s config.Server) (remote, error) {
+	token, err := s.Token(ctx)
+	if err != nil {
+		return remote{}, invalid(err)
+	}
+	r := remote{Client: api.New(s.URL, token, c.Transport), name: s.Name}
+	r.info, err = r.Info(ctx)
+	if err != nil {
+		return r, err
+	}
+	return r, c.Bind(ctx, s, r.info, c.get("accept") == s.Name)
 }
 
 func (c *command) names(ctx context.Context) ([]string, error) {
@@ -322,7 +350,7 @@ func (c *command) names(ctx context.Context) ([]string, error) {
 		}
 	} else {
 		// Keep bulk deletion scoped to the explicitly configured nodes.
-		discover := c.name != "purge" && c.name != "gc"
+		discover := c.has("include-relays") || c.name != "purge" && c.name != "gc"
 		c.probes = map[string]connection{}
 		for _, s := range c.Config.Servers {
 			if s.Disabled {
@@ -330,7 +358,7 @@ func (c *command) names(ctx context.Context) ([]string, error) {
 			}
 			names = append(names, s.Name)
 			if discover && s.Discover() {
-				r, e := c.connect(ctx, s.Name)
+				r, e := c.probe(ctx, s)
 				c.probes[s.Name] = connection{r, e}
 			}
 		}
@@ -340,6 +368,18 @@ func (c *command) names(ctx context.Context) ([]string, error) {
 				return nil, err
 			}
 			for _, s := range relays {
+				if c.has("include-relays") {
+					// Relays() can retain aliases from an offline gateway. Only
+					// use routes advertised by a gateway bound in this invocation.
+					gateway, ok := c.probes[s.RelayVia]
+					if !ok || gateway.err != nil || !slices.Contains(gateway.remote.info.Features, "relays") ||
+						!slices.ContainsFunc(gateway.remote.info.Relays, func(v proto.RelayInfo) bool { return strings.HasSuffix(s.URL, "/v1/relays/"+v.Name) }) {
+						continue
+					}
+					// Pin the checked route rather than resolving the alias again.
+					r, e := c.probe(ctx, s)
+					c.probes[s.Name] = connection{r, e}
+				}
 				names = append(names, s.Name)
 			}
 		}

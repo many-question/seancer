@@ -75,9 +75,17 @@ func (c *command) servers(ctx context.Context) (object, error) {
 	kinds := map[string]object{}
 	tasks := []object{}
 	var first error
+	seen := map[[2]string]bool{}
 	for _, name := range names {
 		r, e := c.connect(ctx, name)
 		if e == nil {
+			if c.has("include-relays") {
+				id := [2]string{r.info.InstanceID, r.info.User}
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+			}
 			switch c.name {
 			case "servers":
 				servers[name] = r.info

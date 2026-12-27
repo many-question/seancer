@@ -227,6 +227,7 @@ func (r Rule) validate(base Effective) error {
 }
 
 type Overrides struct {
+	Spread   bool     `json:"spread,omitempty"`
 	Server   string   `json:"server,omitempty"`
 	Exclude  []string `json:"exclude,omitempty"`
 	Strategy string   `json:"strategy,omitempty"`
@@ -287,7 +288,7 @@ func (c Config) resolve(task Match, params map[string]any, res proto.Resources, 
 	if res.MaxRuntimeS != 0 {
 		e.Resources.MaxRuntimeS = res.MaxRuntimeS
 	}
-	if !e.Routing.AllowOverride && (cli.Server != "" || cli.Exclude != nil || cli.Strategy != "") {
+	if !e.Routing.AllowOverride && (cli.Spread || cli.Server != "" || cli.Exclude != nil || cli.Strategy != "") {
 		return Effective{}, errors.New("routing.allow_override is false")
 	}
 	e.Override = cli

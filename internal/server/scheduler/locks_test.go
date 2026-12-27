@@ -23,10 +23,16 @@ func TestLedger(t *testing.T) {
 	if v == nil || l.CanStartNow("u", proto.Call, r) {
 		t.Fatal("memory capacity")
 	}
+	if got := l.Snapshot(); got != (proto.Capacity{TotalCPU: 3, FreeCPU: 1, TotalMemoryMB: 16, ReservedTasks: 2}) {
+		t.Fatal(got)
+	}
 	s.Release()
 	s.Release()
+	if got := l.Snapshot(); got.ReservedTasks != 1 || got.FreeCPU != 2 || got.FreeMemoryMB != 8 {
+		t.Fatal(got)
+	}
 	v.Release()
-	if l.cpu != 3 || l.memory != 16 || len(l.services) != 0 {
+	if l.Snapshot().ReservedTasks != 0 || l.cpu != 3 || l.memory != 16 || len(l.services) != 0 {
 		t.Fatal(l)
 	}
 }

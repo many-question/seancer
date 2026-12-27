@@ -119,6 +119,8 @@ Monitors, optimization loops, and similar workflows are all implemented this way
 | `resources` | PDKs, program runtimes, etc. hosted on the server, for agents to inspect |
 | `features` | Extension features supported by the server; empty in v1. See §7 |
 | `relays` | Optional. Present only when `features` includes `"relays"`: list of downstream nodes that this node can relay requests to, with elements of the form `{"name": "<alias>"}` (`name` must be at least 2 characters, contain only `[A-Za-z0-9._-]`, and be unique within this node); see §7.3 |
+| `host_load` | Optional. Snapshot of host OS load averages (`cpu_count`, `load1`, `load5`) from Linux `/proc/loadavg`; omitted if unavailable |
+| `capacity` | Optional. Snapshot of the scheduler ledger (`total_cpu`, `free_cpu`, `total_memory_mb`, `free_memory_mb`, `reserved_tasks`) representing live node reservations |
 
 ### 2.2 `GET /v1/kinds` and `GET /v1/kinds/{kind}`
 

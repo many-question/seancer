@@ -25,6 +25,7 @@ func (r *Router) quote(ctx context.Context, j *job, c *Candidate) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(j.route.QuoteTimeout))
 	defer cancel()
 	c.ComputePerMin, c.PriceUnit, c.StartNow = 0, "", true
+	c.expires = time.Time{}
 	if t := c.Tasks[""]; t.Mode == proto.Call {
 		cached, err := r.State.Quotes(ctx, c.info.InstanceID, c.info.User)
 		if err != nil {
@@ -72,6 +73,9 @@ func (r *Router) quote(ctx context.Context, j *job, c *Candidate) {
 				c.mixedUnits = true
 				return
 			}
+			if !q.ExpiresAt.IsZero() && (c.expires.IsZero() || q.ExpiresAt.Before(c.expires)) {
+				c.expires = q.ExpiresAt
+			}
 			c.PriceUnit = q.Price.Unit
 			used := min(count, q.MaxTasks)
 			for _, name := range names[:used] {
@@ -86,6 +90,24 @@ func (r *Router) quote(ctx context.Context, j *job, c *Candidate) {
 			names = names[used:]
 		}
 	}
+}
+
+// Compare only metrics present on both nodes. Missing telemetry cannot
+// make an older server look idle.
+func pressure(a, b proto.Info) float64 {
+	var score float64
+	if x, y := a.HostLoad, b.HostLoad; x != nil && y != nil && x.CPUCount > 0 && y.CPUCount > 0 {
+		score = x.Load1 / float64(x.CPUCount)
+	}
+	if x, y := a.Capacity, b.Capacity; x != nil && y != nil {
+		if x.TotalCPU > 0 && y.TotalCPU > 0 {
+			score = max(score, 1-float64(x.FreeCPU)/float64(x.TotalCPU))
+		}
+		if x.TotalMemoryMB > 0 && y.TotalMemoryMB > 0 {
+			score = max(score, 1-float64(x.FreeMemoryMB)/float64(x.TotalMemoryMB))
+		}
+	}
+	return score
 }
 
 func rank(p *Placement, route config.Routing) ([]*Candidate, error) {
@@ -143,6 +165,28 @@ func rank(p *Placement, route config.Routing) ([]*Candidate, error) {
 		}
 		return 0
 	})
+	// Pairwise telemetry availability isn't a total order. Break ties
+	// only within one price and start class, preserving the queued fallback.
+	if !priority {
+		for i, c := range ready {
+			if c.PriceUnit == "" {
+				continue
+			}
+			pos := i
+			for j := i - 1; j >= 0 && ready[j].ComputePerMin == c.ComputePerMin; j-- {
+				prev := ready[j]
+				if prev.StartNow != c.StartNow {
+					continue
+				}
+				if pressure(c.info, prev.info) < pressure(prev.info, c.info) {
+					ready[pos], ready[j] = prev, c
+					pos = j
+				} else {
+					break
+				}
+			}
+		}
+	}
 	p.Order = nil
 	if !priority {
 		for _, c := range ready {

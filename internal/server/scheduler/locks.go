@@ -10,14 +10,22 @@ import (
 // Lock order: request gate -> task gate -> user namespace -> ledger -> writer.
 // A reservation holds capacity, never the ledger mutex.
 type Ledger struct {
-	mu                 sync.Mutex
-	cpu, memory, limit int64
-	services           map[string]int64
+	totalCPU, totalMemory, reserved int64
+	mu                              sync.Mutex
+	cpu, memory, limit              int64
+	services                        map[string]int64
 }
 
 func NewLedger(c config.Config) *Ledger {
-	return &Ledger{cpu: c.Backend.CPU, memory: c.Backend.Memory, limit: c.Limits.Service.MaxPerUser, services: map[string]int64{}}
+	return &Ledger{totalCPU: c.Backend.CPU, totalMemory: c.Backend.Memory, cpu: c.Backend.CPU, memory: c.Backend.Memory, limit: c.Limits.Service.MaxPerUser, services: map[string]int64{}}
 }
+
+func (l *Ledger) Snapshot() proto.Capacity {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return proto.Capacity{TotalCPU: l.totalCPU, TotalMemoryMB: l.totalMemory, FreeCPU: l.cpu, FreeMemoryMB: l.memory, ReservedTasks: l.reserved}
+}
+
 func (l *Ledger) fits(uid string, m proto.Mode, r proto.Resources) bool {
 	return r.CPU > 0 && r.MemoryMB > 0 && r.CPU <= l.cpu && r.MemoryMB <= l.memory && (m != proto.Service || l.services[uid] < l.limit)
 }
@@ -36,6 +44,7 @@ func (l *Ledger) Reserve(uid string, m proto.Mode, r proto.Resources) *Reservati
 	if !l.fits(uid, m, r) {
 		return nil
 	}
+	l.reserved++
 	l.cpu -= r.CPU
 	l.memory -= r.MemoryMB
 	if m == proto.Service {
@@ -44,6 +53,7 @@ func (l *Ledger) Reserve(uid string, m proto.Mode, r proto.Resources) *Reservati
 	return &Reservation{sync.OnceFunc(func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		l.reserved--
 		l.cpu += r.CPU
 		l.memory += r.MemoryMB
 		if m == proto.Service {

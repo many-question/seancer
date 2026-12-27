@@ -41,15 +41,19 @@ type Request struct {
 }
 
 type Result struct {
-	RunID     string
-	Placement Placement
-	Tasks     map[string]proto.Task
-	Handles   map[string]string
-	Attempts  map[string][]string
-	Errors    map[string]error
+	Pending      []string
+	FailedServer string
+	RunID        string
+	Placement    Placement
+	Tasks        map[string]proto.Task
+	Handles      map[string]string
+	Attempts     map[string][]string
+	Errors       map[string]error
 }
 
 type Placement struct {
+	Spread     *SpreadPlan     `json:"spread,omitempty"`
+	Names      []string        `json:"names,omitempty"`
 	Server     string          `json:"server"`
 	Strategy   string          `json:"strategy"`
 	PriceUnit  string          `json:"price_unit"`
@@ -61,6 +65,10 @@ type Placement struct {
 }
 
 type Candidate struct {
+	expires       time.Time
+	prepared      []preparedInput
+	TotalSlots    *int64                       `json:"total_slots,omitempty"`
+	FreeSlots     *int64                       `json:"free_slots,omitempty"`
 	Server        string                       `json:"server"`
 	ComputePerMin float64                      `json:"compute_per_min"`
 	PriceUnit     string                       `json:"price_unit,omitempty"`
@@ -197,6 +205,9 @@ func (r *Router) resolve(req Request, previous map[string]record) (*job, error) 
 	} else if len(tasks) == 0 || req.Task.Kind != "" {
 		return nil, errors.New("expected a task or a workflow")
 	}
+	if req.Route.Spread && (len(req.Tasks) < 2 || req.Route.Server != "" || req.Route.Strategy == "priority") {
+		return nil, errors.New("spread requires a multi-task batch without server or priority")
+	}
 	j.names = slices.Sorted(maps.Keys(tasks))
 	for _, n := range j.names {
 		t := tasks[n]
@@ -240,6 +251,9 @@ func (r *Router) resolve(req Request, previous map[string]record) (*job, error) 
 		if err != nil {
 			return nil, err
 		}
+		if req.Route.Spread && e.Routing.Strategy == "priority" {
+			return nil, errors.New("spread cannot use priority")
+		}
 		if t.Mode != proto.Batch && t.Mode != proto.Service && t.Mode != proto.Call || t.KindVersion != nil && *t.KindVersion == "" || t.Mode != proto.Batch && len(t.After) > 0 {
 			return nil, errors.New("invalid mode, after or version")
 		}
@@ -278,6 +292,11 @@ func (r *Router) resolve(req Request, previous map[string]record) (*job, error) 
 
 		}
 		j.tasks[n], j.settings[n] = t, e
+	}
+	if req.Route.Spread {
+		if err := j.checkAcyclic(); err != nil {
+			return nil, err
+		}
 	}
 	j.route = j.settings[j.names[0]].Routing
 	return j, nil

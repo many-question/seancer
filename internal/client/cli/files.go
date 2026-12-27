@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -134,6 +135,8 @@ func (c *command) fetch(ctx context.Context, r remote, t proto.Task, outputs map
 	return nil
 }
 
+var taskRoot = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}/tsk_[A-Za-z0-9_-]+/?$`)
+
 func (c *command) files(ctx context.Context) (object, error) {
 	a := c.args
 	if len(a) < 2 || len(a) > 3 {
@@ -162,7 +165,18 @@ func (c *command) files(ctx context.Context) (object, error) {
 	if !ok || len(name) < 2 || p == "" && op != "ls" {
 		return nil, invalid("expected server:path")
 	}
-	p = strings.TrimPrefix(p, "data/")
+	if data, explicit := strings.CutPrefix(p, "data/"); explicit {
+		if strings.Contains(data, "/") || c.has("r") {
+			return nil, invalid("data/ requires a single filename")
+		}
+		p = data
+	}
+	if c.has("r") {
+		if op != "rm" || !taskRoot.MatchString(p) {
+			return nil, invalid("-r requires kind/tsk_id")
+		}
+		p = strings.TrimSuffix(p, "/") + "/"
+	}
 	if p == "" && op != "ls" {
 		return nil, invalid("empty remote path")
 	}

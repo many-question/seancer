@@ -75,45 +75,68 @@ func (s *Store) Finish(ctx context.Context, run Run, retry *Retry, tasks []Track
 		} else if err := s.saveRetry(ctx, tx, *retry); err != nil {
 			return err
 		}
-		for _, t := range tasks {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO tracked_tasks(handle,run_id,spec_json) VALUES(?,?,?)", t.Handle, t.RunID, []byte(t.SpecJSON)); err != nil {
-				return err
-			}
-			if err := insertInputs(ctx, tx, t.RunID, t.Inputs); err != nil {
-				return err
-			}
-			for _, h := range t.After {
-				if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO dependencies VALUES(?,?)", h, t.Handle); err != nil {
-					return err
-				}
-			}
-			if t.Previous != "" {
-				if err := changed(tx.ExecContext(ctx, "UPDATE tracked_tasks SET superseded_by=? WHERE handle=? AND superseded_by=''", t.Handle, t.Previous)); err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(ctx, "UPDATE runs SET superseded_by=? WHERE run_id=? AND endpoint='tasks' AND (superseded_by='' OR superseded_by=?)", t.Handle, t.RunID, t.Previous); err != nil {
-					return err
-				}
-			}
-		}
-		// Each accepted task consumes one use, even when batch children
-		// share a quote. Publish the cache with the handles exactly once.
-		for _, q := range quotes {
-			raw, err := json.Marshal(q.Quote)
-			if err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, "INSERT INTO quotes_cache VALUES(?,?,?,?,?,?) ON CONFLICT(instance_id,user_name,quote_id) DO UPDATE SET remaining=max(0,remaining-1)", sub.InstanceID, sub.UserName, q.ID, raw, q.ExpiresAt.UnixNano(), q.Remaining); err != nil {
-				return err
-			}
-		}
-		for key, a := range aff {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO affinities VALUES(?,?,?,?) ON CONFLICT(affinity_key) DO UPDATE SET expires_at=max(expires_at,excluded.expires_at) WHERE server_name=excluded.server_name AND instance_id=excluded.instance_id", key, a.ServerName, a.InstanceID, a.ExpiresAt.UnixNano()); err != nil {
-				return err
-			}
-		}
-		return nil
+		return track(ctx, tx, sub, tasks, aff, quotes)
 	})
+}
+
+// FinishPart advances a frozen workflow and publishes the accepted children
+// under the same lease fence. No new request can race this transaction.
+func (s *Store) FinishPart(ctx context.Context, run Run, tasks []Tracked, aff map[string]Affinity, quotes []CachedQuote) error {
+	return s.pool.WriteTx(ctx, func(tx *sql.Tx) error {
+		sub := run.Submission
+		if err := sub.checkSend(run.Lease, s.now()); err != nil {
+			return err
+		}
+		run.Submission = Submission{Lease: run.Lease, Status: "spread"}
+		if len(run.HandleJSON) > 0 {
+			run.Status = "accepted"
+		}
+		if err := s.saveRun(ctx, tx, run, nil); err != nil {
+			return err
+		}
+		return track(ctx, tx, sub, tasks, aff, quotes)
+	})
+}
+
+func track(ctx context.Context, tx *sql.Tx, sub Submission, tasks []Tracked, aff map[string]Affinity, quotes []CachedQuote) error {
+	for _, t := range tasks {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO tracked_tasks(handle,run_id,spec_json) VALUES(?,?,?)", t.Handle, t.RunID, []byte(t.SpecJSON)); err != nil {
+			return err
+		}
+		if err := insertInputs(ctx, tx, t.RunID, t.Inputs); err != nil {
+			return err
+		}
+		for _, h := range t.After {
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO dependencies VALUES(?,?)", h, t.Handle); err != nil {
+				return err
+			}
+		}
+		if t.Previous != "" {
+			if err := changed(tx.ExecContext(ctx, "UPDATE tracked_tasks SET superseded_by=? WHERE handle=? AND superseded_by=''", t.Handle, t.Previous)); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE runs SET superseded_by=? WHERE run_id=? AND endpoint='tasks' AND (superseded_by='' OR superseded_by=?)", t.Handle, t.RunID, t.Previous); err != nil {
+				return err
+			}
+		}
+	}
+	// Each accepted task consumes one use, even when batch children
+	// share a quote. Publish the cache with the handles exactly once.
+	for _, q := range quotes {
+		raw, err := json.Marshal(q.Quote)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO quotes_cache VALUES(?,?,?,?,?,?) ON CONFLICT(instance_id,user_name,quote_id) DO UPDATE SET remaining=max(0,remaining-1)", sub.InstanceID, sub.UserName, q.ID, raw, q.ExpiresAt.UnixNano(), q.Remaining); err != nil {
+			return err
+		}
+	}
+	for key, a := range aff {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO affinities VALUES(?,?,?,?) ON CONFLICT(affinity_key) DO UPDATE SET expires_at=max(expires_at,excluded.expires_at) WHERE server_name=excluded.server_name AND instance_id=excluded.instance_id", key, a.ServerName, a.InstanceID, a.ExpiresAt.UnixNano()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CheckLease also covers the placement phase before any ID is allocated.

@@ -326,3 +326,16 @@ func TestRelayProxy(t *testing.T) {
 	upstream.Close()
 	call("", 502)
 }
+
+func TestDynamicInfo(t *testing.T) {
+	f := setup(t)
+	var info proto.Info
+	must(t, json.Unmarshal([]byte(f.request(f.a, "GET", "info", "", 200)), &info))
+	c := info.Capacity
+	if c == nil || c.TotalCPU <= 0 || c.TotalCPU != c.FreeCPU || c.TotalMemoryMB != c.FreeMemoryMB || c.ReservedTasks != 0 {
+		t.Fatal(c)
+	}
+	if info.HostLoad == nil || info.HostLoad.CPUCount < 1 || info.HostLoad.Load1 < 0 || info.HostLoad.Load5 < 0 {
+		t.Fatal(info.HostLoad)
+	}
+}
