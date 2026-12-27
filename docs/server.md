@@ -658,7 +658,7 @@ When running an iterative optimization driver in `batch` mode (a parent task tha
 
 ### 8.4 Per-Node Overdraftable Compute Wallet
 
-Enabled when both `[budget].cap` and `[budget].refill_period_s` are positive (requiring `refill_amount > 0`; minimum configured monetary precision `0.000001`). Each user tracks an independent refill clock starting full at creation; when budgets are first enabled on an existing database, startup recovery finishes before uninitialized wallets are seeded.
+Enabled when both `[budget].cap` and `[budget].refill_period_s` are positive (requiring `refill_amount > 0`; minimum configured monetary precision `0.000001`). By default each user tracks an independent refill clock starting full at creation; when optional `refill_anchor` (whole-second RFC3339, e.g., `"2026-01-01T00:00:00+08:00"`) is configured, all users align to whole-period boundaries from that wall-clock anchor (such as daily midnight refill). When budgets are first enabled on an existing database, startup recovery finishes before uninitialized wallets are seeded.
 
 - Reads, admin adjustments, and terminal settlements advance only complete elapsed periods. Automatic refills stop at `cap`; balances already above `cap` (from admin top-ups) advance the period boundary without clawing back excess credit. Reads evaluate lazily without writing, whereas adjustments and terminal settlements persist the updated boundary.
 - Available balance equals posted balance (after elapsed refills) minus the live compute cost of all active running segments. Periodic heartbeats update `compute_ledger` only; wallets are debited once per closed segment inside the terminal transaction (or at `last_heartbeat_at` during crash recovery). Storage costs remain tracked independently.
@@ -721,9 +721,10 @@ billing_cycle = "monthly_utc"                # Default cost accounting cycle for
 
 # Optional per-user periodic-refill compute wallet (disabled by default)
 # [budget]
-# cap = 1000.0
+# cap = 100.0
 # refill_amount = 100.0
-# refill_period_s = 3600
+# refill_period_s = 86400
+# refill_anchor = "2026-01-01T00:00:00+08:00"  # Optional whole-second RFC3339 wall-clock anchor
 
 [price]
 unit = "CNY"

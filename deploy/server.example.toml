@@ -5,9 +5,10 @@ data_root = "/var/lib/seancer"
 
 # Optional per-user compute credits, in the node price unit.
 # [budget]
-# cap = 1000.0
+# cap = 100.0
 # refill_amount = 100.0
-# refill_period_s = 3600
+# refill_period_s = 86400
+# refill_anchor = "2026-01-01T00:00:00+08:00"  # Optional whole-second RFC3339 wall-clock anchor
 
 [limits]
 # Aggregate concurrent reservations per user across all modes (0 = unlimited).

@@ -200,3 +200,86 @@ func TestWalletPolicyChangesAndRounding(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestWalletRefillAnchor(t *testing.T) {
+	b := config.Budget{
+		Cap:           100,
+		RefillAmount:  100,
+		RefillPeriodS: 86400,
+		RefillAnchor:  "2026-01-01T00:00:00+08:00",
+	}
+	cst := time.FixedZone("CST", 8*3600)
+	for _, tc := range []struct {
+		now, want time.Time
+	}{
+		{time.Date(2026, 12, 27, 20, 51, 19, 0, cst), time.Date(2026, 12, 27, 0, 0, 0, 0, cst).UTC()},
+		{time.Date(2026, 12, 27, 23, 59, 59, 0, cst), time.Date(2026, 12, 27, 0, 0, 0, 0, cst).UTC()},
+		{time.Date(2026, 12, 28, 0, 0, 0, 0, cst), time.Date(2026, 12, 28, 0, 0, 0, 0, cst).UTC()},
+		{time.Date(2025, 12, 31, 12, 0, 0, 0, cst), time.Date(2025, 12, 31, 0, 0, 0, 0, cst).UTC()},
+	} {
+		got := b.Anchor(tc.now, 86400)
+		if !got.Equal(tc.want) || !b.Aligned(got, 86400) {
+			t.Fatalf("Anchor(%v) = %v, want %v", tc.now, got, tc.want)
+		}
+	}
+
+	ctx := t.Context()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "db"), 4096, 0)
+	must(t, err)
+	defer s.Close()
+	s.Budget = b
+	s.Unit = "cpu-hour"
+
+	// New user gets midnight-aligned next_refill_at.
+	u1, err := s.CreateUser(ctx, "alice", nil, nil)
+	must(t, err)
+	now := Now()
+	expectedNext := b.Anchor(now, 86400).Add(24 * time.Hour)
+	must(t, s.ReadTx(ctx, func(tx *sql.Tx) error {
+		w, e := s.Wallet(tx, u1, now)
+		if e != nil {
+			return e
+		}
+		if w.Balance != 100 || !w.NextRefillAt.Equal(expectedNext) {
+			t.Fatalf("new user wallet = %+v, want next=%v", w, expectedNext)
+		}
+		return nil
+	}))
+
+	// Off-grid existing user snaps on Start(); already-aligned user preserves missed midnight refill.
+	u2, err := s.CreateUser(ctx, "bob", nil, nil)
+	must(t, err)
+	must(t, s.AdjustCredit(ctx, "alice", "set", 20))
+	must(t, s.AdjustCredit(ctx, "bob", "set", 20))
+	offGrid := b.Anchor(now, 86400).Add(7 * time.Hour)
+	yesterdayMidnight := b.Anchor(now, 86400).Add(-24 * time.Hour)
+	must(t, s.WriteTx(ctx, func(tx *sql.Tx) error {
+		if e := one(tx.Exec("UPDATE users SET credit_settled_at=? WHERE user_id=?", Stamp(offGrid), u1)); e != nil {
+			return e
+		}
+		return one(tx.Exec("UPDATE users SET credit_settled_at=? WHERE user_id=?", Stamp(yesterdayMidnight), u2))
+	}))
+	must(t, s.Start(ctx, 0))
+	must(t, s.ReadTx(ctx, func(tx *sql.Tx) error {
+		w1, e := s.Wallet(tx, u1, now)
+		if e != nil {
+			return e
+		}
+		if w1.Balance != 20 || !w1.NextRefillAt.Equal(expectedNext) {
+			t.Fatalf("off-grid user did not snap cleanly: %+v", w1)
+		}
+		w2, e := s.Wallet(tx, u2, now)
+		if e != nil {
+			return e
+		}
+		if w2.Balance != 100 || !w2.NextRefillAt.Equal(expectedNext) {
+			t.Fatalf("aligned user missed midnight refill across restart: %+v", w2)
+		}
+		return nil
+	}))
+
+	// Verify 1 core * 1 hour at 1/60 per core-min = exact 1.0 cpu-hour.
+	if got := money(3600 * (0.016666666666666666) / 60); got != 1.0 {
+		t.Fatalf("1 cpu-hour = %v, want 1.0", got)
+	}
+}

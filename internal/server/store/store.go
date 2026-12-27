@@ -85,7 +85,7 @@ func (s *Store) Start(ctx context.Context, price float64) error {
 		now := Now()
 		// Recovery has finished. Existing users start full without back-billing.
 		if s.Budget.Enabled() {
-			if _, err := tx.Exec("UPDATE users SET credit_balance=coalesce(credit_cap,?),credit_settled_at=? WHERE credit_balance IS NULL", s.Budget.Cap, Stamp(now)); err != nil {
+			if err := s.initWallets(tx, now); err != nil {
 				return err
 			}
 		}

@@ -22,6 +22,9 @@ func TestConfig(t *testing.T) {
 		{"[budget]\ncap=1\nrefill_period_s=1", false},
 		{"[budget]\ncap=1\nrefill_period_s=1\nrefill_amount=nan", false},
 		{"[budget]\ncap=inf", false},
+		{"[budget]\ncap=100\nrefill_amount=100\nrefill_period_s=86400\nrefill_anchor='not-a-time'", false},
+		{"[budget]\ncap=100\nrefill_amount=100\nrefill_period_s=86400\nrefill_anchor='2026-01-01T00:00:00.5+08:00'", false},
+		{"[budget]\ncap=100\nrefill_amount=100\nrefill_period_s=86400\nrefill_anchor='2026-01-01T00:00:00+08:00'\n[limits.service]\ncpu=7", true},
 		{"[limits]\nmax_user_cpu=-1", false}, {"[limits]\nmax_user_memory_mb=-1", false},
 	} {
 		if err := os.WriteFile(path, []byte("[server]\nlisten='localhost:8888'\ndata_root='data'\n"+tc.extra), 0600); err != nil {

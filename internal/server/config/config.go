@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/many-question/seancer/internal/configutil"
 	"github.com/many-question/seancer/internal/proto"
@@ -27,9 +28,38 @@ type Budget struct {
 	Cap           float64 `toml:"cap"`
 	RefillAmount  float64 `toml:"refill_amount"`
 	RefillPeriodS int64   `toml:"refill_period_s"`
+	RefillAnchor  string  `toml:"refill_anchor"`
 }
 
 func (b Budget) Enabled() bool { return b.Cap > 0 && b.RefillPeriodS > 0 }
+
+func (b Budget) Anchor(now time.Time, periodS int64) time.Time {
+	if b.RefillAnchor == "" || periodS <= 0 {
+		return now
+	}
+	anchor, err := time.Parse(time.RFC3339, b.RefillAnchor)
+	if err != nil {
+		return now
+	}
+	diff := now.Unix() - anchor.Unix()
+	n := diff / periodS
+	if diff < 0 && diff%periodS != 0 {
+		n--
+	}
+	return time.Unix(anchor.Unix()+n*periodS, 0).UTC()
+}
+
+func (b Budget) Aligned(t time.Time, periodS int64) bool {
+	if b.RefillAnchor == "" || periodS <= 0 {
+		return true
+	}
+	anchor, err := time.Parse(time.RFC3339, b.RefillAnchor)
+	if err != nil {
+		return true
+	}
+	u := t.UTC()
+	return u.Nanosecond() == 0 && (u.Unix()-anchor.Unix())%periodS == 0
+}
 
 type Config struct {
 	Budget  Budget
@@ -171,6 +201,12 @@ func (c Config) validate() error {
 	for _, n := range []float64{bgt.Cap, bgt.RefillAmount} {
 		if n < 0 || math.IsNaN(n) || math.IsInf(n, 0) || n > 0 && n < 1e-6 {
 			return errors.New("invalid budget amount (minimum 0.000001)")
+		}
+	}
+	if bgt.RefillAnchor != "" {
+		t, err := time.Parse(time.RFC3339, bgt.RefillAnchor)
+		if err != nil || t.Nanosecond() != 0 {
+			return errors.New("invalid budget refill_anchor (expected whole-second RFC3339)")
 		}
 	}
 	if c.Price.Unit == "" {

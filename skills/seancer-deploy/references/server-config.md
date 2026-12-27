@@ -36,7 +36,7 @@ All numeric fields must be positive integers (`> 0`), and all resource caps acro
 
 | Section.Key | Default | Description |
 |---|---|---|
-| `budget.cap`, `budget.refill_amount`, `budget.refill_period_s` | `0` | Enables per-node overdraftable compute wallets when `cap` and `refill_period_s` are positive (`refill_amount > 0`). Manage via `seancer-ops user show alice`, `user credit alice add 50`, and `user budget alice --cap default` |
+| `budget.cap`, `budget.refill_amount`, `budget.refill_period_s`, `budget.refill_anchor` | `0` / `""` | Enables per-node overdraftable compute wallets when `cap` and `refill_period_s` are positive (`refill_amount > 0`); optional whole-second RFC3339 `refill_anchor` (e.g. `2026-01-01T00:00:00+08:00`) aligns refill boundaries to a fixed wall-clock schedule. Manage via `seancer-ops user show alice`, `user credit alice add 50`, and `user budget alice --cap default` |
 | `limits.max_user_cpu`, `limits.max_user_memory_mb` | `0` | Per-user aggregate concurrent reservation cap across all three modes (`0` = unlimited). Inspect via `seancer-ops user show alice` and override/reset via `user limits alice --cpu 4 --memory-mb default` |
 | `limits.max_active_tasks` | `2000` | Maximum concurrent non-terminal (`queued` + `running`) tasks per user |
 | `limits.max_batch_submit` | `100` | Maximum subtasks in a single `POST /v1/tasks/batch` request |

@@ -117,10 +117,11 @@ func IssueToken(tx *sql.Tx, uid, id, token string) error {
 }
 
 func (s *Store) insertUser(tx *sql.Tx, id, name string, quota *int64) error {
-	now := Stamp(Now())
+	nowTime := Now()
+	now := Stamp(nowTime)
 	var balance, settled any
 	if s.Budget.Enabled() {
-		balance, settled = money(s.Budget.Cap), now
+		balance, settled = money(s.Budget.Cap), Stamp(s.Budget.Anchor(nowTime, s.Budget.RefillPeriodS))
 	}
 	_, err := tx.Exec("INSERT INTO users(user_id,username,quota_bytes,created_at,storage_settled_at,credit_balance,credit_settled_at) VALUES(?,?,?,?,?,?,?)", id, name, quota, now, now, balance, settled)
 	return err

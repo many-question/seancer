@@ -39,7 +39,7 @@ func (s *Store) wallet(tx *sql.Tx, uid string, now time.Time, live bool) (wallet
 	}
 	w.Unit = s.Unit
 	w.Cap, w.RefillAmount = money(w.Cap), money(w.RefillAmount)
-	w.PostedBalance, w.settled = w.Cap, now
+	w.PostedBalance, w.settled = w.Cap, b.Anchor(now, w.RefillPeriodS)
 	if stored != nil && stamp != nil {
 		w.initialized = true
 		w.PostedBalance = *stored
@@ -156,14 +156,15 @@ func (s *Store) UpdateBudget(ctx context.Context, name string, fields map[string
 			return err
 		}
 		if w.initialized {
+			nextPeriod := w.RefillPeriodS
 			if p {
-				nextPeriod := s.Budget.RefillPeriodS
+				nextPeriod = s.Budget.RefillPeriodS
 				if v, ok := period.(int64); ok {
 					nextPeriod = v
 				}
-				if nextPeriod != w.RefillPeriodS {
-					w.settled = now
-				}
+			}
+			if nextPeriod != w.RefillPeriodS || !s.Budget.Aligned(w.settled, nextPeriod) {
+				w.settled = s.Budget.Anchor(now, nextPeriod)
 			}
 			if err = w.save(tx, uid); err != nil {
 				return err
@@ -173,4 +174,58 @@ func (s *Store) UpdateBudget(ctx context.Context, name string, fields map[string
  credit_refill_amount=CASE WHEN ? THEN ? ELSE credit_refill_amount END,
  credit_refill_period_s=CASE WHEN ? THEN ? ELSE credit_refill_period_s END WHERE user_id=?`, c, cap, a, amount, p, period, uid))
 	})
+}
+
+func (s *Store) initWallets(tx *sql.Tx, now time.Time) error {
+	rows, err := tx.Query(`SELECT user_id,credit_balance,credit_settled_at,coalesce(credit_cap,?),coalesce(credit_refill_period_s,?) FROM users`, s.Budget.Cap, s.Budget.RefillPeriodS)
+	if err != nil {
+		return err
+	}
+	type pending struct {
+		uid     string
+		initBal *float64
+		settled string
+	}
+	var updates []pending
+	for rows.Next() {
+		var uid string
+		var bal *float64
+		var stamp *string
+		var capVal float64
+		var periodS int64
+		if err = rows.Scan(&uid, &bal, &stamp, &capVal, &periodS); err != nil {
+			rows.Close()
+			return err
+		}
+		aligned := Stamp(s.Budget.Anchor(now, periodS))
+		if bal == nil {
+			v := money(capVal)
+			updates = append(updates, pending{uid: uid, initBal: &v, settled: aligned})
+			continue
+		}
+		if s.Budget.RefillAnchor != "" {
+			if stamp == nil {
+				updates = append(updates, pending{uid: uid, settled: aligned})
+			} else if t, e := time.Parse(layout, *stamp); e == nil && !s.Budget.Aligned(t, periodS) {
+				updates = append(updates, pending{uid: uid, settled: aligned})
+			}
+		}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, u := range updates {
+		if u.initBal != nil {
+			if _, err = tx.Exec("UPDATE users SET credit_balance=?,credit_settled_at=? WHERE user_id=?", *u.initBal, u.settled, u.uid); err != nil {
+				return err
+			}
+		} else {
+			if _, err = tx.Exec("UPDATE users SET credit_settled_at=? WHERE user_id=?", u.settled, u.uid); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
