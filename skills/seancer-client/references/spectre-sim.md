@@ -130,6 +130,7 @@ Example payload submitted via MCP `seancer_run`:
   seancer result "$HANDLE" --fetch all -o ./sim_out
   tar -xzf ./sim_out/raw.tar.gz -C ./sim_out
   ```
+  - **Archive Directory Layout**: `raw.tar.gz` always packs Spectre PSF/waveform files under `raw/` (extracting to `./sim_out/raw/`, **not** `sim.raw/`). Point downstream analysis scripts at `<extract_dir>/raw`.
 
 ---
 
