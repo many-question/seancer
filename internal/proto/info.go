@@ -40,6 +40,7 @@ type HostResource struct {
 type StoragePrice struct {
 	Unit            string  `json:"unit"`
 	StoragePerGBMin float64 `json:"storage_per_gb_min"`
+	Multiplier      float64 `json:"multiplier,omitempty"`
 }
 
 type RelayInfo struct {

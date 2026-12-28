@@ -74,3 +74,37 @@ func TestRelayConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestPriceTiers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.toml")
+	load := func(tiers string) (Config, error) {
+		if err := os.WriteFile(path, []byte("[server]\nlisten='localhost:8080'\ndata_root='data'\n"+tiers), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	c, err := load("")
+	if err != nil || c.Price.MultiplierFor(2) != 1 {
+		t.Fatal(c.Price, err)
+	}
+	const tier = "[[price.tiers]]\nmin_load=%s\nmultiplier=%s\n"
+	low := fmt.Sprintf(tier, "0.5", "2.0")
+	c, err = load(fmt.Sprintf(tier, "0.8", "4.0") + low)
+	if err != nil || len(c.Price.Tiers) != 2 || c.Price.Tiers[0].MinLoad != 0.5 {
+		t.Fatal(c.Price, err)
+	}
+	for ratio, want := range map[float64]float64{0: 1, .5: 2, .79: 2, .8: 4, 2: 4} {
+		if got := c.Price.MultiplierFor(ratio); got != want {
+			t.Fatalf("load %g: got %g want %g", ratio, got, want)
+		}
+	}
+	bad := []string{low + low}
+	for _, v := range []string{"0.0", "-1.0", "nan", "inf", "-inf"} {
+		bad = append(bad, fmt.Sprintf(tier, v, "1.0"), fmt.Sprintf(tier, "1.0", v))
+	}
+	for _, s := range bad {
+		if _, err := load(s); err == nil {
+			t.Fatalf("accepted %s", s)
+		}
+	}
+}

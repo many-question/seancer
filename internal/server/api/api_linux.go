@@ -5,15 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
-	"runtime"
 	"strings"
 	"time"
 
@@ -128,11 +125,12 @@ func routes(c config.Config, db *store.Store, files *storage.Files, registry *ki
 			}
 		}
 		info.Capacity = &capacity
-		if raw, err := os.ReadFile("/proc/loadavg"); err == nil {
-			load := proto.HostLoad{CPUCount: int64(runtime.NumCPU())}
-			if _, err := fmt.Sscan(string(raw), &load.Load1, &load.Load5); err == nil {
-				info.HostLoad = &load
-			}
+		if len(c.Price.Tiers) > 0 {
+			host := admission.SampleHostMetrics()
+			info.HostLoad = host.Load
+			info.Price.Multiplier = admission.PriceMultiplierFor(capacity, host)
+		} else {
+			info.HostLoad = scheduler.HostLoad()
 		}
 		send(w, 200, info)
 	})

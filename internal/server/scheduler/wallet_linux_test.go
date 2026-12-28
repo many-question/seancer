@@ -43,7 +43,7 @@ func TestCreditFences(t *testing.T) {
 	must(db.WriteTx(ctx, func(tx *sql.Tx) error {
 		req := proto.TaskRequest{Mode: proto.Call, Kind: q.Kind, KindVersion: q.KindVersion, Resources: q.Resources, Quote: q.ID}
 		a.c.Price.Unit = "changed"
-		_, e := a.consume(tx, uid, req, 1, time.Now())
+		_, e := a.consume(tx, uid, req, 1, time.Now(), 1)
 		a.c.Price.Unit = c.Price.Unit
 		var bad *Rejection
 		if !errors.As(e, &bad) || bad.Code != proto.QuoteInvalid {

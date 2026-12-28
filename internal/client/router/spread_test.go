@@ -606,3 +606,33 @@ func TestBudgetRouting(t *testing.T) {
 		t.Fatal("spread to debtor")
 	}
 }
+
+func TestTieredQuoteRouting(t *testing.T) {
+	for _, mult := range []float64{2, 4} {
+		r, h, _ := spreadFixture(t, 2)
+		h[0].price, h[0].info.Price.Multiplier = mult, mult
+		h[1].info.Price.Multiplier = 1
+		p, err := r.Plan(t.Context(), request())
+		check(t, err, 0, "")
+		if p.Server != "bb" {
+			t.Fatal(p.Server)
+		}
+		p, err = r.Plan(t.Context(), workflow(4))
+		check(t, err, 0, "")
+		if len(p.Spread.TaskServers) != 4 {
+			t.Fatal(p.Spread.TaskServers)
+		}
+		for name, server := range p.Spread.TaskServers {
+			if server != "bb" {
+				t.Fatal(name, server)
+			}
+		}
+		// The current multiplier is informational. The quote already includes it.
+		h[0].price = .75
+		p, err = r.Plan(t.Context(), request())
+		check(t, err, 0, "")
+		if p.Server != "aa" {
+			t.Fatal("multiplier applied twice", p.Server)
+		}
+	}
+}

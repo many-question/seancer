@@ -13,6 +13,18 @@ cluster_wallet = false
 # refill_period_s = 86400
 # refill_anchor = "2026-01-01T00:00:00+08:00"  # Optional whole-second RFC3339 wall-clock anchor
 
+# Optional compute pricing. Set base rates before enabling tiers.
+# [price]
+# cpu_per_core_min = 0.08
+# memory_per_gb_min = 0.005
+# Projected load includes the requested resources. Below 50% the rate is 1x.
+# [[price.tiers]]
+# min_load = 0.5
+# multiplier = 2.0
+# [[price.tiers]]
+# min_load = 0.8
+# multiplier = 4.0
+
 [limits]
 # Aggregate concurrent reservations per user across all modes (0 = unlimited).
 max_user_cpu = 0

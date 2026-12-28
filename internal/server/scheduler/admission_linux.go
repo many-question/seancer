@@ -47,6 +47,7 @@ type Admission struct {
 	slots          sync.Map
 	pending        sync.Map // task ID -> terminal awaiting settlement
 	SampleInterval time.Duration
+	SampleHost     func() HostMetrics
 	QuotaInterval  time.Duration
 }
 
@@ -209,6 +210,11 @@ func (a *Admission) admit(ctx context.Context, uid, id, hash string, r proto.Tas
 		return nil, err
 	}
 	defer p.Close()
+	// Price before reserving this task's own resources and before the SQLite writer.
+	mult := 1.0
+	if r.Quote == "" {
+		mult = a.projectedMultiplier(float64(r.Resources.CPU), float64(r.Resources.MemoryMB))
+	}
 	var slot *Reservation
 	var dispatch *string
 	if r.Mode != proto.Batch {
@@ -234,7 +240,7 @@ func (a *Admission) admit(ctx context.Context, uid, id, hash string, r proto.Tas
 		if err = a.capacity(tx, uid, 1, p.SnapshotBytes, now); err != nil {
 			return err
 		}
-		q, err := a.consume(tx, uid, r, 1, now)
+		q, err := a.consume(tx, uid, r, 1, now, mult)
 		if err != nil {
 			return err
 		}

@@ -26,9 +26,12 @@ This document strictly matches the `internal/server/config/`, `internal/server/k
 | `price.storage_per_gb_min` | float | `0` | Storage unit price per GiB (1024^3 bytes) per minute; finite non-negative number |
 | `price.cpu_per_core_min` | float | `0` | Base compute unit price per CPU core per minute; finite non-negative number |
 | `price.memory_per_gb_min` | float | `0` | Base compute unit price per GiB (1024 MiB) memory per minute; finite non-negative number |
+| `[[price.tiers]]` | table array | disabled | Optional load-based compute multipliers (`min_load > 0` unique, `multiplier > 0`, sorted ascending; `< first min_load` defaults to `1x`) |
 | `quotes.ttl_s` | int | `600` | Quote validity TTL in seconds; must be `> 0` |
 | `quotes.max_tasks_per_quote` | int | `200` | Maximum task submissions covered by a single explicit quote; must be `> 0` |
 | `quotes.implicit_max_tasks` | int | `20` | Reuse limit for equivalent quotes generated when submitting without an explicit quote; must be `> 0` |
+
+Set non-zero base compute rates before enabling `[[price.tiers]]` (e.g., `0.5 -> 2x`, `0.8 -> 4x` as in `deploy/server.example.toml`). Nodes project the incoming request onto host 5-minute CPU load, host memory usage, and scheduler CPU/memory reservations, taking the maximum ratio (explicit quotes scale by issued `max_tasks`; direct submits project one task or the full batch sum). Inspect the current zero-addition baseline via `seancer servers --json` (`price.multiplier`). On an idle 16-core node, a single 8-core request already projects to `50%` (`2x`). Storage pricing is unaffected.
 
 ### 1.3 `[limits]` (Quotas and Per-Task Limits Across Three Modes)
 

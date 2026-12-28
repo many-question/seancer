@@ -62,7 +62,9 @@ summary {cursor:pointer;color:var(--muted)}
 .wallet-bar i {display:block;height:100%;background:var(--accent);transition:width .25s ease}
 .wallet-bar.low i {background:#e59e37}
 .wallet-bar.debt i {background:var(--danger)}
-.badge.debt {color:var(--danger);background:color-mix(in srgb,var(--danger) 14%,transparent)}
+.inline:has(.multiplier) {flex-wrap:wrap;gap:6px}
+.badge.price-elevated {color:light-dark(#875100,#ffcb75);background:color-mix(in srgb,#e59e37 17%,transparent)}
+.badge.price-high,.badge.debt {color:var(--danger);background:color-mix(in srgb,var(--danger) 14%,transparent)}
 .badge.subtle {color:var(--muted);background:var(--surface);border:1px solid var(--border)}
 .cluster-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:1px;background:var(--border)}
 .cluster-node {background:var(--surface);border:0;border-radius:0;padding:15px 18px;text-align:left;display:grid;gap:6px;align-content:start}

@@ -203,6 +203,21 @@ func (a *Admission) Batch(ctx context.Context, uid string, raw []byte) (proto.Ba
 func (a *Admission) commitBatch(ctx context.Context, p *storage.PinStage, k requestKey, hash string, ids map[string]string, local map[string]bool, items []batchItem) error {
 	uid := k.uid
 	var now time.Time
+	// Share one pre-transaction sample across all implicit quotes.
+	mult := 1.0
+	if len(a.c.Price.Tiers) > 0 {
+		var cpu, memory float64
+		implicit := false
+		for i := range items {
+			r := &items[i].req
+			cpu += float64(r.Resources.CPU)
+			memory += float64(r.Resources.MemoryMB)
+			implicit = implicit || r.Quote == ""
+		}
+		if implicit {
+			mult = a.projectedMultiplier(cpu, memory)
+		}
+	}
 	return p.CommitWithEvents(ctx, func(tx *sql.Tx) error {
 		now = store.Now()
 		for i := range items {
@@ -217,7 +232,7 @@ func (a *Admission) commitBatch(ctx context.Context, p *storage.PinStage, k requ
 		if err := a.capacity(tx, uid, int64(len(items)), p.SnapshotBytes, now); err != nil {
 			return err
 		}
-		if err := a.batchQuotes(tx, uid, items, now); err != nil {
+		if err := a.batchQuotes(tx, uid, items, now, mult); err != nil {
 			return err
 		}
 		seq, err := reserveSeq(tx, int64(len(items)))
@@ -248,11 +263,11 @@ func (a *Admission) commitBatch(ctx context.Context, p *storage.PinStage, k requ
 	})
 }
 
-func (a *Admission) batchQuotes(tx *sql.Tx, uid string, items []batchItem, now time.Time) error {
+func (a *Admission) batchQuotes(tx *sql.Tx, uid string, items []batchItem, now time.Time, mult float64) error {
 	groups := map[string][]int{}
 	for i, v := range items {
 		if v.req.Quote == "" {
-			q, err := a.consume(tx, uid, v.req, 1, now)
+			q, err := a.consume(tx, uid, v.req, 1, now, mult)
 			if err != nil {
 				return err
 			}
@@ -279,7 +294,7 @@ func (a *Admission) batchQuotes(tx *sql.Tx, uid string, items []batchItem, now t
 				return childError(name, reject(proto.QuoteInvalid, "incompatible shared quote"))
 			}
 		}
-		q, err := a.consume(tx, uid, first.req, int64(len(group)), now)
+		q, err := a.consume(tx, uid, first.req, int64(len(group)), now, mult)
 		if err != nil {
 			if len(group) == 1 {
 				return childError(first.name, err)

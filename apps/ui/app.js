@@ -28,6 +28,15 @@ const hint = text=>el('span','muted',text)
 const empty = text=>box('empty',text)
 const dot = state=>el('i','dot '+state)
 const badge = text=>el('small','badge',text)
+function priceBadge(n) {
+  const m=n.info?.price?.multiplier
+  if(!(m>0))return null
+  const b=el('small','badge multiplier',m+'×')
+  b.title=tr('priceMultiplier')
+  b.setAttribute('aria-label',b.title+' '+b.textContent)
+  if(m>=1.5)b.classList.add(m>=3?'price-high':'price-elevated')
+  return b
+}
 const title = (text,...c)=>box('line',el('h2','',text),...c)
 const pretty = v=>el('pre','',JSON.stringify(v,null,2))
 const section = (...c)=>el('section','',...c)
@@ -109,7 +118,7 @@ function clusterCard({entry,workers}) {
     const ownWallet=!isEntry&&nb&&!sameWallet(nb,b)
     const cap=capSummary(n)
     return button([
-      box('inline',dot(n.status),el('b','',n.name),el('small',isEntry?'badge':'badge subtle',isEntry?tr('entry'):tr('relay'))),
+      box('inline',dot(n.status),el('b','',n.name),el('small',isEntry?'badge':'badge subtle',isEntry?tr('entry'):tr('relay')),priceBadge(n)),
       box('meta',hint(status(n)),cap?hint(cap):null),
       ownWallet?hint(tr('ownCredit')+' '+credit(nb.balance)+' '+nb.unit):null
     ],()=>go(signal=>node(signal,n.name)),'cluster-node')
@@ -326,7 +335,7 @@ function drawDashboard() {
   if(standalone.length)fleet.append(box('nodes',...standalone.map(n=>{
     const b=n.usage?.budget, cap=capSummary(n)
     return button([
-      box('inline',dot(n.status),el('b','',n.name),n.relay_via?badge(tr('via',{name:n.relay_via})):null),
+      box('inline',dot(n.status),el('b','',n.name),n.relay_via?badge(tr('via',{name:n.relay_via})):null,priceBadge(n)),
       hint([status(n),cap].filter(Boolean).join(' · ')),
       b?hint(tr('balance')+' '+credit(b.balance)+' / '+credit(b.cap)+' '+b.unit):null
     ],()=>go(signal=>node(signal,n.name)),'card node')
@@ -404,6 +413,8 @@ async function node(signal,name) {
   if(n.info?.relays?.length)baseFields[tr('workers')]=box('links',...n.info.relays.map(r=>button(r.name,()=>go(s=>node(s,r.name)),'badge')))
   baseFields[tr('fingerprint')]=n.info.instance_id||'—'
   baseFields[tr('state')]=n.error_code?errorText(n.error_code):status(n)
+  const rate=priceBadge(n)
+  if(rate)baseFields[tr('priceMultiplier')]=rate
   if(cap)baseFields[tr('schedCapacity')]=tr('freeCapacity',{cpu:cap.free_cpu,total:cap.total_cpu,mem:Math.round(cap.free_memory_mb/1024),ram:Math.round(cap.total_memory_mb/1024)})
   if(load)baseFields[tr('load')]=tr('loadValue',{one:load.load1.toFixed(2),five:load.load5.toFixed(2),n:load.cpu_count})
   root.replaceChildren(header(name),facts(baseFields))

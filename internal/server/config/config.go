@@ -1,11 +1,13 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"math"
 	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +63,28 @@ func (b Budget) Aligned(t time.Time, periodS int64) bool {
 	return u.Nanosecond() == 0 && (u.Unix()-anchor.Unix())%periodS == 0
 }
 
+type Price struct {
+	Unit    string
+	Storage float64     `toml:"storage_per_gb_min"`
+	CPU     float64     `toml:"cpu_per_core_min"`
+	Memory  float64     `toml:"memory_per_gb_min"`
+	Tiers   []PriceTier `toml:"tiers"`
+}
+
+type PriceTier struct {
+	MinLoad    float64 `toml:"min_load"`
+	Multiplier float64 `toml:"multiplier"`
+}
+
+func (p Price) MultiplierFor(loadRatio float64) float64 {
+	for i := len(p.Tiers) - 1; i >= 0; i-- {
+		if loadRatio >= p.Tiers[i].MinLoad {
+			return p.Tiers[i].Multiplier
+		}
+	}
+	return 1
+}
+
 type Config struct {
 	Budget  Budget
 	Relays  []Relay
@@ -74,12 +98,7 @@ type Config struct {
 		Synchronous   string `toml:"db_synchronous"`
 		BillingCycle  string `toml:"billing_cycle"`
 	}
-	Price struct {
-		Unit    string
-		Storage float64 `toml:"storage_per_gb_min"`
-		CPU     float64 `toml:"cpu_per_core_min"`
-		Memory  float64 `toml:"memory_per_gb_min"`
-	}
+	Price  Price
 	Quotes struct {
 		TTL      int64 `toml:"ttl_s"`
 		Max      int64 `toml:"max_tasks_per_quote"`
@@ -158,6 +177,7 @@ func Load(path string) (Config, error) {
 	if err := c.validateRelays(); err != nil {
 		return c, err
 	}
+	slices.SortFunc(c.Price.Tiers, func(a, b PriceTier) int { return cmp.Compare(a.MinLoad, b.MinLoad) })
 	return c, c.validate()
 }
 
@@ -227,6 +247,16 @@ func (c Config) validate() error {
 	for _, p := range []float64{c.Price.Storage, c.Price.CPU, c.Price.Memory} {
 		if p < 0 || math.IsNaN(p) || math.IsInf(p, 0) {
 			return errors.New("prices must be finite and nonnegative")
+		}
+	}
+	for i, tier := range c.Price.Tiers {
+		for _, v := range []float64{tier.MinLoad, tier.Multiplier} {
+			if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+				return errors.New("price.tiers min_load and multiplier must be finite and positive")
+			}
+		}
+		if i > 0 && tier.MinLoad == c.Price.Tiers[i-1].MinLoad {
+			return errors.New("duplicate price.tiers min_load")
 		}
 	}
 	l, r, q := c.Limits, c.Retention, c.Quotes

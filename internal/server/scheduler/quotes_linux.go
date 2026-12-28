@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/many-question/seancer/internal/idgen"
@@ -122,6 +123,7 @@ func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Qu
 			return q, err
 		}
 	}
+	mult := a.projectedMultiplier(float64(r.Resources.CPU)*float64(count), float64(r.Resources.MemoryMB)*float64(count))
 	err = a.db.WriteTx(ctx, func(tx *sql.Tx) error {
 		now := store.Now()
 		if err := a.checkCredit(tx, uid, now); err != nil {
@@ -133,13 +135,13 @@ func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Qu
 		}
 		q.StartNow = q.StartNow && n < a.c.Limits.Active
 		var err error
-		q.QuoteSnapshot, err = a.issue(tx, uid, r.TaskRequest, count, 0, now)
+		q.QuoteSnapshot, err = a.issue(tx, uid, r.TaskRequest, count, 0, now, mult)
 		return err
 	})
 	return q, err
 }
 
-func (a *Admission) issue(tx *sql.Tx, uid string, r proto.TaskRequest, count, used int64, now time.Time) (proto.QuoteSnapshot, error) {
+func (a *Admission) issue(tx *sql.Tx, uid string, r proto.TaskRequest, count, used int64, now time.Time, mult float64) (proto.QuoteSnapshot, error) {
 	var q proto.QuoteSnapshot
 	id, err := idgen.Quote()
 	if err != nil {
@@ -150,13 +152,16 @@ func (a *Admission) issue(tx *sql.Tx, uid string, r proto.TaskRequest, count, us
 	q.ExpiresAt = now.Add(time.Duration(a.c.Quotes.TTL) * time.Second)
 	p := a.c.Price
 	q.Price = proto.ComputePrice{Unit: p.Unit, ComputePerMin: p.CPU*float64(r.Resources.CPU) + p.Memory*float64(r.Resources.MemoryMB)/1024}
+	if mult != 1 {
+		q.Price.ComputePerMin = math.Round(q.Price.ComputePerMin*mult*1e6) / 1e6
+	}
 	_, err = tx.Exec(`INSERT INTO quotes(quote_id,user_id,kind,kind_version,mode,cpu,memory_mb,max_runtime_s,max_tasks,used_tasks,price_unit,compute_per_min,created_at,expires_at)
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, uid, r.Kind, r.KindVersion, r.Mode, r.Resources.CPU, r.Resources.MemoryMB, r.Resources.MaxRuntimeS, count, used, q.Price.Unit, q.Price.ComputePerMin, store.Stamp(now), store.Stamp(q.ExpiresAt))
 	return q, err
 }
-func (a *Admission) consume(tx *sql.Tx, uid string, r proto.TaskRequest, count int64, now time.Time) (proto.QuoteSnapshot, error) {
+func (a *Admission) consume(tx *sql.Tx, uid string, r proto.TaskRequest, count int64, now time.Time, mult float64) (proto.QuoteSnapshot, error) {
 	if r.Quote == "" {
-		return a.issue(tx, uid, r, a.c.Quotes.Implicit, 1, now)
+		return a.issue(tx, uid, r, a.c.Quotes.Implicit, 1, now, mult)
 	}
 	q := proto.QuoteSnapshot{ID: r.Quote}
 	var expiry string

@@ -632,8 +632,11 @@ When running an iterative optimization driver in `batch` mode (a parent task tha
 
 ### 8.1 Quote Issuance, Equivalent Quotes, and `max_tasks` Lifecycle
 
-- **Pricing function**: `compute_per_min` depends solely on `(kind, mode, resources, current_load)` and is independent of `params` and `inputs` (protocol §2.3):
+- **Pricing function**: `compute_per_min` depends solely on `(kind, mode, resources, projected_load)` and is independent of `params` and `inputs` (protocol §2.3):
   $$\text{compute\_per\_min} = \left(p_{\text{cpu}} \cdot \text{cpu} + p_{\text{mem}} \cdot \frac{\text{memory\_mb}}{1024}\right) \times m_{\text{kind}} \times m_{\text{load}}$$
+- **Optional load-based tiers**: Each `[[price.tiers]]` entry defines finite positive `min_load` (unique across entries, sorted ascending on load) and `multiplier`. Quotes pick the highest threshold not exceeding the projected load ratio (default `1x` when below the first threshold or when no tiers are configured; e.g., `< 50%` => `1x`, `>= 50%` => `2x`, `>= 80%` => `4x`). Non-unit multipliers round `compute_per_min` to 6 decimal places; storage pricing is unchanged.
+- **Projected load ratio**: Sampled before taking the SQLite writer or reserving the incoming task, taking the maximum across host 5-minute CPU load (`(load5 + added_cpu) / cpu_count`), host memory utilization (`(MemTotal - MemAvailable + added_mem) / MemTotal`), and scheduler CPU/memory reservations (`(used + added) / total`). Missing host metrics are ignored.
+- **Explicit quotes, direct submits, and batches**: Explicit `POST /v1/quotes` projects `resources * max_tasks`; direct single-task submissions project one task (independent of `implicit_max_tasks`); unquoted subtasks in `POST /v1/tasks/batch` project the full batch sum so all new quotes in that batch share one tier. Already-issued quotes keep their locked rate, and running tasks never reprice mid-run. `GET /v1/info` exposes `price.multiplier` as the zero-addition baseline multiplier.
 - **Explicit quotes (`POST /v1/quotes`) vs. equivalent quotes on direct submission**: Explicit quotes are issued with `max_tasks = min(request.count ?? 1, config.quotes.max_tasks_per_quote)`. Direct submissions without `quote` generate a `quotes` row at current prices inside the admission transaction (`used_tasks = 1`). The task object's `quote` field always preserves the compact snapshot `{"id", "expires_at", "max_tasks", "price"}` (protocol §2.3, §4.4).
 - **Deduction, rollback, and unstarted refund rules**: Successful admission increments `+k`; admission rollback automatically restores `0`. **Only when a task is confirmed never to have started (`started_at IS NULL` and not in an indeterminate crashed `dispatching` state), ends as `canceled` or `upstream_failed`, and has `quote_refunded == 0`**, is `used_tasks - 1` atomically refunded with `quote_refunded = 1`. Tasks that ever entered `running` (including transparently requeued back to `queued`), crashed indeterminately in the dispatch critical section, or failed at launch with `invalid_input` are never refunded.
 
@@ -740,6 +743,14 @@ unit = "CNY"
 storage_per_gb_min = 0.00004                 # Storage unit price per GiB per minute
 cpu_per_core_min = 0.08                      # Base compute unit price: per core per minute
 memory_per_gb_min = 0.005                    # Base compute unit price: per GiB memory per minute
+
+# Optional: uncomment to enable projected-load tiered compute multipliers
+# [[price.tiers]]
+# min_load = 0.5
+# multiplier = 2.0
+# [[price.tiers]]
+# min_load = 0.8
+# multiplier = 4.0
 
 [quotes]
 ttl_s = 600                                  # Quote validity window: 10 minutes

@@ -43,6 +43,9 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture { return setupInterval(t, 0) }
 func setupInterval(t *testing.T, interval time.Duration) *fixture {
+	return setupConfig(t, interval, config.Defaults(), nil)
+}
+func setupConfig(t *testing.T, interval time.Duration, c config.Config, sample func() scheduler.HostMetrics) *fixture {
 	root := t.TempDir()
 	ctx := t.Context()
 	db, err := store.Open(ctx, filepath.Join(root, "db"), 20, 1)
@@ -60,10 +63,10 @@ func setupInterval(t *testing.T, interval time.Duration) *fixture {
 	must(t, err)
 	reg, err := kinds.New("basic", nil)
 	must(t, err)
-	c := config.Defaults()
 	c.Limits.Upload = 20
 	admission := scheduler.New(c, db, files, reg, nil)
 	admission.QuotaInterval = interval
+	admission.SampleHost = sample
 	admission.Start(&backend.LocalBackend{})
 	t.Cleanup(admission.Close)
 	handler := routes(c, db, files, reg, admission)
@@ -334,8 +337,12 @@ func TestRelayProxy(t *testing.T) {
 
 func TestDynamicInfo(t *testing.T) {
 	f := setup(t)
+	raw := f.request(f.a, "GET", "info", "", 200)
+	if strings.Contains(raw, `"multiplier"`) {
+		t.Fatal(raw)
+	}
 	var info proto.Info
-	must(t, json.Unmarshal([]byte(f.request(f.a, "GET", "info", "", 200)), &info))
+	must(t, json.Unmarshal([]byte(raw), &info))
 	c := info.Capacity
 	if c == nil || c.TotalCPU <= 0 || c.TotalCPU != c.FreeCPU || c.TotalMemoryMB != c.FreeMemoryMB || c.ReservedTasks != 0 {
 		t.Fatal(c)
@@ -474,5 +481,87 @@ func TestSyncRejectsRedirect(t *testing.T) {
 	_, err := exchange(t.Context(), syncClient(), config.Relay{URL: source.URL, GatewayKey: "shared"}, store.SyncRequest{})
 	if err == nil || !strings.Contains(err.Error(), "307") {
 		t.Fatal(err)
+	}
+}
+
+func TestTieredPricing(t *testing.T) {
+	c := config.Defaults()
+	c.Backend.CPU = 16
+	c.Price.CPU, c.Price.Memory, c.Price.Storage = .10000011, .8, .03
+	c.Price.Tiers = []config.PriceTier{{MinLoad: .5, Multiplier: 2}, {MinLoad: .8, Multiplier: 4}}
+	var load float64
+	f := setupConfig(t, 0, c, func() scheduler.HostMetrics {
+		return scheduler.HostMetrics{Load: &proto.HostLoad{CPUCount: 100, Load5: load}}
+	})
+	f.exec("UPDATE users SET quota_bytes=1048576")
+	info := func(want float64) {
+		t.Helper()
+		var i proto.Info
+		must(t, json.Unmarshal([]byte(f.request(f.a, "GET", "info", "", 200)), &i))
+		if i.Price.Multiplier != want || i.Price.StoragePerGBMin != .03 {
+			t.Fatal(i.Price)
+		}
+	}
+	info(1)
+	const spec = `"kind":"echo","resources":{"cpu":%d,"memory_mb":128,"max_runtime_s":30}`
+	quote := func(cpu, count int, want float64) proto.Quote {
+		t.Helper()
+		var q proto.Quote
+		raw := fmt.Sprintf(`{`+spec+`,"count":%d}`, cpu, count)
+		must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "quotes", raw, 201)), &q))
+		if q.Price.ComputePerMin != want {
+			t.Fatalf("cpu=%d count=%d: got %g want %g", cpu, count, q.Price.ComputePerMin, want)
+		}
+		return q
+	}
+	quote(8, 1, 1.800002)
+	quote(13, 1, 5.600006)
+	q := quote(2, 4, .6)
+	checkLedger := func(task proto.Task, want float64) {
+		t.Helper()
+		var rate, seconds, cost float64
+		must(t, f.db.ReadDB().QueryRow("SELECT compute_per_min,run_s,cost FROM compute_ledger WHERE task_id=?", task.ID).Scan(&rate, &seconds, &cost))
+		if task.State != proto.Succeeded || task.Quote.Price.ComputePerMin != want || rate != want || seconds <= 0 || cost != seconds*rate/60 {
+			t.Fatal(task, rate, seconds, cost)
+		}
+	}
+	// The entire quote is priced at 2x. Consumption at 4x and settlement
+	// after pressure drops back to 1x must both use the locked rate.
+	load = 80
+	info(4)
+	var task proto.Task
+	body := fmt.Sprintf(`{`+spec+`,"quote":"%s","params":{"sleep_s":0.3}}`, 2, q.ID)
+	must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "tasks", body, 201)), &task))
+	path := "tasks/" + task.ID
+	must(t, json.Unmarshal([]byte(f.request(f.a, "GET", path+"?until=started&wait=3", "", 200)), &task))
+	if task.State != proto.Running {
+		t.Fatal(task)
+	}
+	load = 0
+	info(1)
+	must(t, json.Unmarshal([]byte(f.request(f.a, "GET", path+"?wait=4", "", 200)), &task))
+	checkLedger(task, .6)
+	// One implicit call adds one task, not implicit_max_tasks. Only
+	// non-unit multipliers round the final per-minute charge.
+	for _, tc := range []struct{ pressure, rate float64 }{{0, c.Price.CPU + c.Price.Memory/8}, {79, .8}} {
+		load = tc.pressure
+		var call proto.Task
+		body := fmt.Sprintf(`{`+spec+`,"mode":"call"}`, 1)
+		must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "tasks", body, 200)), &call))
+		checkLedger(call, tc.rate)
+	}
+	load = 49
+	var service proto.Task
+	body = fmt.Sprintf(`{`+spec+`,"mode":"service"}`, 1)
+	must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "tasks", body, 201)), &service))
+	must(t, json.Unmarshal([]byte(f.request(f.a, "GET", "tasks/"+service.ID+"?wait=4", "", 200)), &service))
+	checkLedger(service, .4)
+
+	load = 0
+	var batch proto.BatchTaskResponse
+	body = fmt.Sprintf(`{"tasks":{"a":{`+spec+`},"b":{`+spec+`}}}`, 2, 6)
+	must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "tasks/batch", body, 201)), &batch))
+	if batch.Tasks["a"].Quote.Price.ComputePerMin != .6 || batch.Tasks["b"].Quote.Price.ComputePerMin != 1.400001 {
+		t.Fatal(batch)
 	}
 }
