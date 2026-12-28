@@ -18,7 +18,7 @@ header {height:76px;border-bottom:1px solid var(--border);margin-bottom:28px}
 h1,h2 {margin:0;font-weight:650}
 h1 {font-size:21px;letter-spacing:-.7px}
 h2 {font-size:16px}
-.mark {display:grid;place-items:center;width:29px;height:29px;border-radius:9px;background:#146655;color:white;font:italic bold 21px Georgia}
+.mark {width:29px;height:29px;display:block;flex:none}
 .grow {flex:1;min-width:0}
 section {margin-top:28px;min-width:0}
 .line,.warning {justify-content:space-between;min-height:36px}
@@ -95,6 +95,10 @@ summary {cursor:pointer;color:var(--muted)}
 .welcome {display:grid;justify-items:center;gap:14px;padding-top:14vh}
 .facts,.field {grid-template-columns:minmax(70px,24%) 1fr;align-items:center}
 .field {margin:12px 0}
+.security {border-top:1px solid var(--border);margin:16px 0;min-width:0}
+.security .field {grid-template-columns:minmax(0,24%) minmax(0,1fr)}
+.security .muted {overflow-wrap:anywhere}
+.security select {text-overflow:ellipsis}
 .wrap {flex-wrap:wrap}
 .wrap .grow {min-width:140px}
 .warning {color:var(--danger);margin:14px 0;flex-wrap:wrap}
@@ -119,8 +123,10 @@ pre {padding:18px;background:var(--surface);border-radius:12px;overflow:auto;max
 }
 @container (max-width:598px){
   header {min-height:62px;height:auto;gap:4px;margin-bottom:18px}
-  .field {grid-template-columns:minmax(0,1fr);gap:5px}
-  .line,.wrap .inline {flex-wrap:wrap;gap:6px}
+  .field,.security .field {grid-template-columns:minmax(0,1fr);gap:5px}
+  .line,.wrap .inline,.tabs {flex-wrap:wrap;gap:6px}
+  header .grow {min-width:0}
+  .line>h2 {min-width:0}
   .tabs {max-width:100%}
   .tabs button {flex:1 0 auto}
   .facts {grid-template-columns:minmax(70px,24%) minmax(0,1fr);gap:10px}

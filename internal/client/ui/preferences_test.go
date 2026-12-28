@@ -33,7 +33,7 @@ func TestPreferences(t *testing.T) {
 	}
 	call("PUT", "session", "http://other", "{}", 403)
 	get := func() object { return call("GET", "session", "http://local", "", 200) }
-	defaults := object{"live": true, "poll": "10", "scope": "关注", "tail": "200", "theme": "跟随系统"}
+	defaults := object{"lang": "auto", "live": true, "poll": "10", "scope": "关注", "tail": "200", "theme": "跟随系统"}
 	if !reflect.DeepEqual(get(), defaults) {
 		t.Fatal(get())
 	}
@@ -57,10 +57,26 @@ func TestPreferences(t *testing.T) {
 	}
 	h = s.handler("http://other-port", "new")
 	got := call("GET", "new", "http://other-port", "", 200)
-	if !reflect.DeepEqual(saved, got) || got["theme"] != "深色" || got["live"] != false {
+	if saved["lang"] != "auto" || !reflect.DeepEqual(saved, got) || got["theme"] != "深色" || got["live"] != false {
 		t.Fatal(got)
 	}
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if legacy := call("GET", "new", "http://other-port", "", 200); !reflect.DeepEqual(legacy, saved) {
+		t.Fatal(legacy)
+	}
+	for _, lang := range []string{"zh", "en"} {
+		raw := strings.Replace(body, "{", `{"lang":"`+lang+`",`, 1)
+		saved = call("PUT", "new", "http://other-port", raw, 200)
+		if saved["lang"] != lang || !reflect.DeepEqual(saved, call("GET", "new", "http://other-port", "", 200)) {
+			t.Fatal(saved)
+		}
+	}
 	for _, bad := range []string{
+		"null",
+		strings.Replace(body, "{", `{"lang":"fr",`, 1),
+		strings.Replace(body, "{", `{"lang":null,`, 1),
 		strings.Replace(body, "{", `{"unknown":true,`, 1),
 		strings.Replace(body, "false", "null", 1),
 		strings.Replace(body, `"0"`, `"9"`, 1),

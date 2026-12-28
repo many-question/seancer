@@ -18,7 +18,7 @@ header,nav,.line,.tags,.name,.check,h1 {display:flex;align-items:center;gap:10px
 header,.line {justify-content:space-between}
 header {min-height:74px;border-bottom:1px solid var(--edge)}
 h1,h2 {font-size:20px;margin:0;letter-spacing:-.4px}
-h1 span {display:grid;place-items:center;background:#146655;color:#fff;width:30px;height:30px;border-radius:9px;font:italic bold 22px Georgia}
+h1 .mark {width:30px;height:30px;display:block;flex:none}
 h2 {font-size:16px}
 #view>h2 {margin-top:10px}
 nav {margin:20px 0 10px;gap:4px}

@@ -45,7 +45,7 @@ var options = map[string]string{
 	"ui": "listen panel exit-on-stdin-eof allow-origin", "mcp": "", "run": submitFlags, "plan": submitFlags, "servers": "accept", "kinds": "", "kind": "",
 	"status": "", "wait": "timeout any", "result": "fetch o", "logs": "tail follow", "explain": "", "emit": "task data", "cancel": "",
 	"ls": "state kind label server", "files": "o", "usage": "server since", "gc": "server all-servers include-relays uploads task-files dry-run",
-	"purge": "server all-servers include-relays cancel delete label yes", "events": "sub wait task server follow", "config": "effective url key-env key-cmd key key-stdin disabled replace",
+	"purge": "server all-servers include-relays cancel delete label yes", "events": "sub wait task server follow", "config": "effective ca-file client-cert client-key server-name proxy url key-env key-cmd key key-stdin disabled replace clear-tls",
 }
 
 func invalid(v any) error            { return &router.Error{Exit: 2, Code: "bad_request", Message: fmt.Sprint(v)} }
@@ -101,7 +101,7 @@ func (c *command) parse(args []string) error {
 		if !slices.Contains(strings.Fields(options[c.name]), k) {
 			return invalid("unknown option " + a)
 		}
-		if slices.Contains(strings.Fields("any follow spread no-ref-rewrite dry-run all-servers include-relays cancel yes effective panel exit-on-stdin-eof key-stdin disabled replace"), k) {
+		if slices.Contains(strings.Fields("any follow spread no-ref-rewrite dry-run all-servers include-relays cancel yes effective panel exit-on-stdin-eof key-stdin disabled replace clear-tls"), k) {
 			if inline {
 				return invalid(a)
 			}
@@ -177,6 +177,8 @@ func Run(ctx context.Context, args []string, out, stderr io.Writer, tty bool, ve
 		return c.finish(nil, invalid(err))
 	}
 	c.Config = cfg
+	c.Pool = new(router.TransportPool)
+	defer c.Pool.CloseIdleConnections()
 	if c.name == "config" {
 		return c.finish(c.configure(os.Stdin))
 	}
@@ -242,6 +244,8 @@ func response(data object, err error) object {
 		switch {
 		case errors.As(err, &re):
 			code, msg = re.Code, re.Message
+		case api.TLSCode(err) != "":
+			code = api.TLSCode(err)
 		case errors.Is(err, state.ErrInstanceChanged):
 			code = "instance_changed"
 		case errors.Is(err, state.ErrFilterChanged):
@@ -330,11 +334,11 @@ func (c *command) connect(ctx context.Context, name string) (remote, error) {
 }
 
 func (c *command) probe(ctx context.Context, s config.Server) (remote, error) {
-	token, err := s.Token(ctx)
+	client, err := c.ClientFor(ctx, s)
 	if err != nil {
-		return remote{}, invalid(err)
+		return remote{}, err
 	}
-	r := remote{Client: api.New(s.URL, token, c.Transport), name: s.Name}
+	r := remote{Client: client, name: s.Name}
 	r.info, err = r.Info(ctx)
 	if err != nil {
 		return r, err

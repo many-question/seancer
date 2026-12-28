@@ -28,6 +28,8 @@ type updateResult struct {
 	PublishedAt    string `json:"published_at,omitempty"`
 	Available      bool   `json:"available"`
 	CheckedAt      string `json:"checked_at,omitempty"`
+	ErrorCode      string `json:"error_code,omitempty"`
+	ErrorStatus    int    `json:"error_status,omitempty"`
 	Error          string `json:"error,omitempty"`
 }
 
@@ -139,6 +141,7 @@ func (s *service) fetchLatestRelease(ctx context.Context, now time.Time) updateR
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
+		out.ErrorCode = "update_request"
 		out.Error = err.Error()
 		return out
 	}
@@ -147,16 +150,19 @@ func (s *service) fetchLatestRelease(ctx context.Context, now time.Time) updateR
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
+		out.ErrorCode = "update_network"
 		out.Error = "无法连接 GitHub Releases"
 		return out
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		out.ErrorCode, out.ErrorStatus = "update_http", resp.StatusCode
 		out.Error = fmt.Sprintf("检查更新失败（HTTP %d）", resp.StatusCode)
 		return out
 	}
 	var list []githubRelease
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&list); err != nil {
+		out.ErrorCode = "update_response"
 		out.Error = "更新响应格式无效"
 		return out
 	}
@@ -180,6 +186,7 @@ func (s *service) fetchLatestRelease(ctx context.Context, now time.Time) updateR
 		}
 	}
 	if best == nil {
+		out.ErrorCode = "update_missing"
 		out.Error = "未找到正式客户端发布版本"
 		return out
 	}

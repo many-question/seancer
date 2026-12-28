@@ -25,14 +25,14 @@ async function shutdown() {
 }
 
 const host = {
-  async save(name) {
+  async save(name, saveLabel) {
     const defaultUri = vscode.Uri.file(path.join(os.homedir(),name))
-    const target = await vscode.window.showSaveDialog({defaultUri,saveLabel:'保存产物'})
-    if (target && target.scheme!=='file') throw new Error('请选择扩展宿主上的文件路径')
+    const target = await vscode.window.showSaveDialog({defaultUri,saveLabel})
+    if (target && target.scheme!=='file') throw new Error('host_path')
     return target?.fsPath
   },
   open: file=>vscode.window.showTextDocument(vscode.Uri.file(file)),
-  confirm: async message=>await vscode.window.showWarningMessage(message,{modal:true},'确认')==='确认',
+  confirm: async (message,label='Confirm')=>await vscode.window.showWarningMessage(message,{modal:true},label)===label,
   copy: text=>vscode.env.clipboard.writeText(text)
 }
 

@@ -26,6 +26,7 @@ func validDir(t proto.Task) bool {
 func active(t proto.Task) bool { return t.State == proto.Queued || t.State == proto.Running }
 
 func (s *service) task(w http.ResponseWriter, r *http.Request) {
+	s = s.view()
 	name, id := r.PathValue("name"), r.PathValue("id")
 	v, ok := s.Lookup(r.Context(), s.snapshot(), name)
 	if !ok {

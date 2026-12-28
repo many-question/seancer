@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -226,5 +227,21 @@ func TestConflict(t *testing.T) {
 	var e *APIError
 	if !errors.As(err, &e) || e.Task == nil || e.Task.Version != 3 || e.ErrorResponse.Error.Reason != proto.VersionMismatch {
 		t.Fatal(err)
+	}
+}
+
+func TestHandshakeClassification(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  TLSError
+	}{
+		{&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("lookup gateway-mtls: refused")}, ""},
+		{http.ErrSchemeMismatch, HandshakeFailed},
+		{&net.OpError{Op: "remote error", Err: errors.New("tls: certificate required")}, HandshakeFailed},
+	} {
+		e := &url.Error{Op: "Get", URL: "https://gateway-mtls:8443/v1/info", Err: tc.cause}
+		if got := handshakeError(e); got != tc.want {
+			t.Fatal(e, got)
+		}
 	}
 }

@@ -44,7 +44,7 @@ All commands support global flags `--json`, `--quiet` (suppressing stderr progre
 | Command & Arguments | Supported Flags | Key Semantics |
 |---|---|---|
 | `seancer config show` | `--effective` | Output effective configuration, `user_config_path`, and `project_config_path` (all keys redacted) |
-| `seancer config add <name>` | `--url <url>`, `--key-env <ENV>` \| `--key-cmd <CMD>` \| `--key-stdin` \| `--key <KEY>`, `--disabled`, `--replace` | Add or update a node in user `config.toml` (refuses to modify `.seancer.toml`); when updating with `--replace` and omitting credential flags, the existing key is preserved |
+| `seancer config add <name>` | `--url <url>`, `--key-env <ENV>` \| `--key-cmd <CMD>` \| `--key-stdin` \| `--key <KEY>`, `--ca-file`, `--client-cert`, `--client-key`, `--server-name`, `--proxy`, `--clear-tls`, `--disabled`, `--replace` | Add or update a node in user `config.toml` (refuses to modify `.seancer.toml`); when updating with `--replace` and omitting credential flags, the existing key is preserved. Changing target (including base path), CA, or SNI requires re-supplying credentials |
 | `seancer config remove\|enable\|disable <name>` | None | Remove, enable, or disable a node in user config |
 | `seancer servers` | `--accept <name>` | Probe enabled nodes and auto-discovered 1-hop relay nodes; `--accept` confirms acceptance of a changed `instance_id` |
 | `seancer kinds` | None | Summarize task kinds and versions across all available nodes |
@@ -117,3 +117,14 @@ All commands support global flags `--json`, `--quiet` (suppressing stderr progre
 | `run_<kind>[_v<ver>]` | None | `params`, `inputs`, `resources`, `mode`, `labels`, `route`, `after`, `parent`, `wait_s`, `run_id` | Strongly typed dedicated submission tools auto-generated from server JSON Schema when `mcp.expose_kinds` is configured (appends `_v<ver>` automatically when multiple versions of the same `kind` are exposed) |
 
 **MCP Wait Budget Note**: per-call wait budgets for `seancer_run` (`wait_s`), `seancer_wait` (`timeout_s`), and `seancer_events` (`wait_s`) are all clamped to `min(requested_seconds, mcp.max_wait)` (default `30s`). Consequently, when submitting a synchronous `call`-mode task via `seancer_run`, you must ensure the effective wait budget satisfies `min(wait_s, mcp.max_wait) >= resources.max_runtime_s` and `wait_s != 0`, or the client rejects it before submission with `exit_code: 2`. For longer-running tasks, always submit in `batch` mode and follow up incrementally with `seancer_wait` or `seancer_events`.
+
+### TLS / mTLS Gateways
+
+```sh
+seancer config add entry --url https://192.0.2.10 --key-env SEANCER_ENTRY_KEY \
+  --ca-file credentials/team/ca.crt --client-cert credentials/team/client.crt \
+  --client-key credentials/team/client.key --server-name gateway.example.org --proxy direct
+```
+
+- Relative paths resolve against the user config directory. When `ca_file` is set, only CAs in that file are trusted. `client_cert` (chain allowed) and unencrypted PEM `client_key` must be paired (each `<= 1 MiB` regular file); mTLS enforces TLS 1.3 minimum and defaults to `proxy = "direct"` (other entries default to `"env"`). Set `server_name` to the certificate DNS SAN when connecting by IP to an SNI-gated gateway (HTTP `Host` also follows `server_name` while preserving the URL port).
+- Web/Desktop/VS Code UI picks bundles from `<user_config_dir>/credentials/<name>/`. Changing the target URL, CA, or SNI requires re-supplying credentials. Clear TLS fields with `--replace --clear-tls`, inspect per-entry TLS diagnostics with `seancer servers --json`, and never upload or print private keys.

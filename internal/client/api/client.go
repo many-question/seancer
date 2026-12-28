@@ -5,7 +5,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,13 +18,20 @@ import (
 )
 
 type Client struct {
-	base  string
-	token string
-	http  http.Client
+	serverName string
+	base       string
+	token      string
+	http       http.Client
 }
 
 func New(base, token string, transport http.RoundTripper) *Client {
-	return &Client{strings.TrimRight(base, "/") + "/v1/", token, http.Client{
+	return NewWithServerName(base, token, transport, "")
+}
+
+// NewWithServerName keeps the HTTP authority aligned with the TLS virtual
+// host. The URL remains the actual dial target (including for proxy CONNECT).
+func NewWithServerName(base, token string, transport http.RoundTripper, serverName string) *Client {
+	return &Client{serverName: serverName, base: strings.TrimRight(base, "/") + "/v1/", token: token, http: http.Client{
 		Transport: transport,
 		// Never replay a submission or forward credentials through a redirect.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -66,6 +72,12 @@ func (c *Client) exchange(ctx context.Context, method, path string, q url.Values
 	if err != nil {
 		return nil, errors.New("invalid API request")
 	}
+	if c.serverName != "" {
+		req.Host = c.serverName
+		if port := req.URL.Port(); port != "" {
+			req.Host = net.JoinHostPort(c.serverName, port)
+		}
+	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -75,6 +87,9 @@ func (c *Client) exchange(ctx context.Context, method, path string, q url.Values
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if e := handshakeError(err); e != "" {
+			return nil, e
+		}
 		if c.token != "" && strings.Contains(err.Error(), c.token) {
 			return nil, errors.New("HTTP transport failed")
 		}
@@ -89,6 +104,12 @@ func (c *Client) exchange(ctx context.Context, method, path string, q url.Values
 	}
 	e := &APIError{StatusCode: resp.StatusCode}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	// Nginx can finish TLS 1.3 before rejecting a missing or invalid
+	// client certificate with its built-in HTTP 400 page.
+	if resp.TLS != nil && resp.StatusCode == 400 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") &&
+		(bytes.Contains(raw, []byte("<title>400 No required SSL certificate was sent</title>")) || bytes.Contains(raw, []byte("<title>400 The SSL certificate error</title>"))) {
+		return nil, HandshakeFailed
+	}
 	if err != nil || proto.DecodeResponse(raw, &e.ErrorResponse) != nil {
 		return nil, fmt.Errorf("HTTP %d: invalid error response", resp.StatusCode)
 	}
@@ -141,6 +162,9 @@ func (c *Client) json(ctx context.Context, method, path string, q url.Values, in
 	if err = proto.DecodeResponse(raw, out); err != nil {
 		return 0, fmt.Errorf("invalid HTTP %d response", resp.StatusCode)
 	}
+	if info, ok := out.(*ServerInfo); ok && resp.TLS != nil && len(resp.TLS.VerifiedChains) > 0 {
+		info.PeerNotAfter = &resp.TLS.PeerCertificates[0].NotAfter
+	}
 	return resp.StatusCode, nil
 }
 
@@ -155,8 +179,7 @@ func (c *Client) send(ctx context.Context, path string, raw json.RawMessage, out
 	}
 	// Only proven pre-send failures are safe to distinguish from a lost reply.
 	var op *net.OpError
-	var cert *tls.CertificateVerificationError
-	if errors.As(err, &op) && op.Op == "dial" && !op.Timeout() || errors.As(err, &cert) {
+	if errors.As(err, &op) && op.Op == "dial" && !op.Timeout() || errors.Is(err, Untrusted) || errors.Is(err, Expired) {
 		return 0, err
 	}
 	return 0, unknownSubmit{err}

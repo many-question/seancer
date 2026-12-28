@@ -25,7 +25,7 @@ var usages = map[string]string{
 	"files":  "ls|get|put|rm ...", "files ls": "server:[dir]", "files get": "server:path [local | -o path]",
 	"files put": "local server:name", "files rm": "server:path | -r server:kind/tsk_id",
 	"config": "show|add|remove|enable|disable ...", "config show": "[--effective]",
-	"config add":    "name --url url [--key-env VAR | --key-cmd CMD | --key VAL | --key-stdin] [--disabled] [--replace]",
+	"config add":    "name --url url [--key-env VAR | --key-cmd CMD | --key VAL | --key-stdin] [--ca-file PEM] [--client-cert PEM --client-key PEM] [--server-name DNS] [--proxy direct|env] [--disabled] [--replace [--clear-tls]]",
 	"config remove": "name", "config enable": "name", "config disable": "name",
 }
 

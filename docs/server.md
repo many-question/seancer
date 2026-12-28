@@ -803,6 +803,10 @@ enable_builtin_echo = true                   # Mandatory per protocol across all
 manifest_dirs = ["/etc/seancer/kinds.d"]     # Directories for loading external task kind manifests and adapters
 ```
 
+#### Nginx TLS 1.3 + SNI + mTLS Reverse Proxy
+
+See [deploy/nginx.example.conf](../deploy/nginx.example.conf) for a production-oriented TLS 1.3 + mTLS reverse proxy skeleton. Bind `seancerd` to `127.0.0.1:18480` and keep loopback `server.internal_url` in sync (e.g., `http://127.0.0.1:18480`). Place the template inside Nginx's `http {}` block on a dedicated listener, replacing the example hostname, certificate chain, private key, client CA, and CRL path. The default virtual host rejects handshakes whose SNI does not match (`ssl_reject_handshake on`), while the protected virtual host enforces TLS 1.3 and `ssl_verify_client on`; bare-IP clients pass the matching hostname via `server_name`. The template rate-limits per `$ssl_client_serial`, blocks `/v1/_gateway/` and `/`, forwards only public API headers (dropping all `X-Seancer-Gateway-*`), and disables request/response buffering, upstream retries, early data, and TLS session resumption. Keep internal cluster wallet sync on a controlled private network, and run `nginx -t` and reload after rotating certificates or updating the CRL.
+
 ### 10.2 `instance_id` Persistence and Migration Warnings
 
 - `instance_id` is randomly generated when the server initializes its database for the first time and written to both `server_meta` (`meta_key = 'instance_id'`) and `<data_root>/instance_id` (with directory `fsync`); every subsequent restart reads it unchanged and returns it in `GET /v1/info`.

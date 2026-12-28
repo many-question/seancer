@@ -68,6 +68,12 @@ func (secret) GoString() string             { return "[redacted]" }
 func (secret) MarshalText() ([]byte, error) { return []byte("[redacted]"), nil }
 
 type Server struct {
+	CAFile         string `toml:"ca_file" json:"-"`
+	ClientCert     string `toml:"client_cert" json:"-"`
+	ClientKey      string `toml:"client_key" json:"-"`
+	ServerName     string `toml:"server_name" json:"server_name,omitempty"`
+	Proxy          string `toml:"proxy" json:"proxy,omitempty"`
+	configDir      string
 	DiscoverRelays *bool  `toml:"discover_relays" json:"discover_relays,omitempty"`
 	RelayVia       string `toml:"-" json:"-"`
 	Name           string `json:"name"`
@@ -268,6 +274,9 @@ func load(file string) (Config, error) {
 	for i, p := range c.Pack.ExternalPaths {
 		c.Pack.ExternalPaths[i] = expand(p, home)
 	}
+	for i := range c.Servers {
+		c.Servers[i].configDir = filepath.Dir(file)
+	}
 	if err := validateServers(c.Servers); err != nil {
 		return Config{}, err
 	}
@@ -295,6 +304,9 @@ func validateServers(servers []Server) error {
 			return fmt.Errorf("server %s: invalid URL", s.Name)
 		}
 		s.URL = strings.TrimRight(u.String(), "/")
+		if err = s.validateTLS(u); err != nil {
+			return fmt.Errorf("server %s: %w", s.Name, err)
+		}
 		if s.Key != "" && (s.KeyEnv != "" || s.KeyCmd != "") || s.KeyCmd != "" && s.KeyEnv != "" {
 			return fmt.Errorf("server %s: conflicting credential sources", s.Name)
 		}

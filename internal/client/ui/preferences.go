@@ -8,10 +8,18 @@ import (
 	"slices"
 )
 
-func validPreferences(p object) bool {
+// The first five fields predate language selection.
+func normalizePreferences(p object) bool {
+	if p == nil {
+		return false
+	}
+	if _, ok := p["lang"]; !ok {
+		p["lang"] = "auto"
+	}
+	lang, _ := p["lang"].(string)
 	_, live := p["live"].(bool)
 	poll, _ := p["poll"].(string)
-	return len(p) == 5 && live && slices.Contains([]string{"0", "5", "10", "30"}, poll) &&
+	return len(p) == 6 && slices.Contains([]string{"auto", "en", "zh"}, lang) && live && slices.Contains([]string{"0", "5", "10", "30"}, poll) &&
 		(p["scope"] == "关注" || p["scope"] == "全部") && (p["tail"] == "200" || p["tail"] == "500") &&
 		(p["theme"] == "跟随系统" || p["theme"] == "浅色" || p["theme"] == "深色")
 }
@@ -23,7 +31,7 @@ func (s *service) preferences(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &p) {
 			return
 		}
-		if !validPreferences(p) {
+		if !normalizePreferences(p) {
 			fail(w, 400, "invalid_preferences")
 			return
 		}
@@ -33,8 +41,8 @@ func (s *service) preferences(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		b, err := os.ReadFile(path)
-		if err != nil || json.Unmarshal(b, &p) != nil || !validPreferences(p) {
-			p = object{"live": true, "poll": "10", "scope": "关注", "tail": "200", "theme": "跟随系统"}
+		if err != nil || json.Unmarshal(b, &p) != nil || !normalizePreferences(p) {
+			p = object{"lang": "auto", "live": true, "poll": "10", "scope": "关注", "tail": "200", "theme": "跟随系统"}
 		}
 	}
 	send(w, p)

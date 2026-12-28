@@ -3,5 +3,5 @@ package opsui
 
 import "embed"
 
-//go:embed index.html app.css app.js
+//go:embed index.html favicon.svg app.css app.js
 var Files embed.FS

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/many-question/seancer/internal/client/api"
 	"github.com/many-question/seancer/internal/client/config"
 	"github.com/many-question/seancer/internal/client/pack"
 	"github.com/many-question/seancer/internal/client/state"
@@ -35,9 +36,9 @@ func (r *Router) Plan(ctx context.Context, req Request) (Placement, error) {
 }
 
 func (r *Router) probe(ctx context.Context, s config.Server, c *Candidate) {
-	client, err := r.client(ctx, s)
+	client, err := r.ClientFor(ctx, s)
 	if err != nil {
-		c.exclude("unreachable", err)
+		c.unreachable(err)
 		return
 	}
 	c.client = client
@@ -55,6 +56,14 @@ func (r *Router) probe(ctx context.Context, s config.Server, c *Candidate) {
 	if errors.Is(e1, state.ErrInstanceChanged) {
 		c.exclude("instance_changed", e1)
 	} else if err = errors.Join(e1, e2, e3); err != nil {
+		c.unreachable(err)
+	}
+}
+
+func (c *Candidate) unreachable(err error) {
+	if code := api.TLSCode(err); code != "" {
+		c.exclude(code, code)
+	} else {
 		c.exclude("unreachable", err)
 	}
 }

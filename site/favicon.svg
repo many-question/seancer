@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Seancer P5 Obsidian Badge Vivid Amber Electric Cyan Azure icon">
-  <title>Seancer P5 - Obsidian Badge + Vivid Amber + Electric Cyan + Bright Azure</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Seancer">
+  <title>Seancer</title>
   <rect x="1" y="1" width="126" height="126" rx="28" fill="#0D1520" stroke="#1F3044" stroke-width="2"/>
   <g fill="#2B95FF">
     <path d="M64 13L71 20L64 27L57 20Z"/>

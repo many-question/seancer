@@ -21,7 +21,8 @@ func (c *Client) Info(ctx context.Context) (proto.Info, error) {
 // ServerInfo retains optional build metadata when advertised by a server.
 type ServerInfo struct {
 	proto.Info
-	ServerVersion string `json:"server_version,omitempty"`
+	PeerNotAfter  *time.Time `json:"-"`
+	ServerVersion string     `json:"server_version,omitempty"`
 }
 
 func (c *Client) ServerInfo(ctx context.Context) (out ServerInfo, err error) {

@@ -40,12 +40,12 @@ function createBridge(getBackend, host, post) {
           await (await getBackend()).openStream(route,signal,()=>send('stream-open'),row=>send('stream-row',row))
           break
         case 'download': {
-          const file = await host.save(path.basename(msg.name))
+          const file = await host.save(path.basename(msg.name), msg.label)
           if (file && !signal.aborted) await (await getBackend()).downloadToFile(route,file,signal)
           break
         }
         case 'open-config': await host.open(await configPath(route)); break
-        case 'confirm': value = await host.confirm(msg.message); break
+        case 'confirm': value = await host.confirm(msg.message, msg.label); break
         case 'copy-text': await host.copy(msg.text); break
         default: throw new Error('Unsupported sidebar message')
       }

@@ -73,7 +73,11 @@ test('webview and extension exchange requests, native actions and cancellation',
   assert.equal(shell.panel,true)
   const options={method:'PUT',body:{live:false}}
   assert.deepEqual(await shell.api('preferences',options),{route:'preferences',...options})
+  const {setLang}=await import('../../ui/i18n.js')
+  setLang('zh')
   await assert.rejects(shell.api('expired'),/会话密钥失效/)
+  setLang('en')
+  await assert.rejects(shell.api('expired'),/session key expired/)
   await assert.rejects(shell.api('error'),/invalid_config/)
   assert.equal(await shell.confirm('yes'),true)
   assert.equal(await shell.confirm('no'),false)

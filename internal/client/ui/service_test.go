@@ -199,6 +199,7 @@ func TestAPI(t *testing.T) {
 	}
 	draft.Key = "bad"
 	probe(draft, "unauthorized")
+	probe(draft, `"error_status":401`)
 	draft.Key = "sensitive"
 	call("PUT", cfg, object{"servers": []config.ServerUpdate{draft, {Name: "bb", URL: "http://127.0.0.1:1", Key: "sensitive"}, {Name: "cc", URL: "http://unused", Disabled: true, KeyCmd: "echo sensitive"}}}, 200)
 	if b := call("GET", cfg, nil, 200); !strings.Contains(b, `"has_secret":true`) {

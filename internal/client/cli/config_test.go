@@ -75,3 +75,30 @@ func TestConfigCommands(t *testing.T) {
 	}
 	run(0, "remove", "aa")
 }
+
+func TestTLSFlags(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("SEANCER_CONFIG", filepath.Join(dir, "config.toml"))
+	invoke(t, false, 0, "config", "add", "aa", "--url", "https://entry.example.org", "--key", "secret-token", "--ca-file", "private/root", "--client-cert", "private/cert", "--client-key", "private/key", "--server-name", "entry.example.org", "--proxy", "direct")
+	invoke(t, false, 0, "config", "add", "bb", "--url", "http://localhost", "--key", "other")
+	invoke(t, false, 0, "config", "disable", "bb")
+	invoke(t, false, 0, "config", "remove", "bb")
+	b := invoke(t, false, 0, "config", "show", "--effective")
+	if strings.Contains(b, "private/") || strings.Contains(b, "secret-token") || !strings.Contains(b, `"tls_mode":"mtls"`) {
+		t.Fatal(b)
+	}
+	cfg, err := config.Load()
+	if err != nil || cfg.Servers[0].ClientKey != "private/key" || cfg.Servers[0].Proxy != "direct" {
+		t.Fatal(err)
+	}
+	b = invoke(t, false, 5, "servers")
+	if !strings.Contains(b, "tls_ca_invalid") || strings.Contains(b, "private/") {
+		t.Fatal(b)
+	}
+	invoke(t, false, 2, "config", "add", "aa", "--url", "https://other", "--replace")
+	invoke(t, false, 0, "config", "add", "aa", "--url", "https://entry.example.org", "--replace", "--clear-tls", "--key", "new")
+	if !strings.Contains(invoke(t, true, 0, "config", "add", "--help"), "--server-name") {
+		t.Fatal("missing TLS help")
+	}
+}

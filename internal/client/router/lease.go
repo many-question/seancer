@@ -113,11 +113,7 @@ func (r Router) acquire(ctx context.Context, id string, retry bool, deadline tim
 	if a.lease.Owner != owner {
 		a.lease = state.Lease{}
 	}
-	base := r.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	r.Transport = guarded{base, a.check}
+	r.checkLease = a.check
 	return a, nil
 }
 

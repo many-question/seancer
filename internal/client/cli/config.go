@@ -47,6 +47,9 @@ func (c *command) configure(stdin io.Reader) (object, error) {
 		if !c.has("url") {
 			return nil, invalid("config add requires --url")
 		}
+		if c.has("clear-tls") && index < 0 {
+			return nil, invalid("--clear-tls requires replacing an existing server")
+		}
 		if index >= 0 && !c.has("replace") {
 			return nil, invalid("server already exists, use --replace")
 		}
@@ -62,7 +65,9 @@ func (c *command) configure(stdin io.Reader) (object, error) {
 		row := config.ServerUpdate{
 			Name: name, URL: c.get("url"), Disabled: c.has("disabled"),
 			KeyEnv: c.get("key-env"), KeyCmd: c.get("key-cmd"), Key: c.get("key"),
-			KeepSecret: sources == 0,
+			KeepSecret: sources == 0, CLI: true,
+			CAFile: c.get("ca-file"), ClientCert: c.get("client-cert"), ClientKey: c.get("client-key"),
+			ServerName: c.get("server-name"), Proxy: c.get("proxy"), ClearTLS: c.has("clear-tls"),
 		}
 		if c.has("key-stdin") {
 			line, e := bufio.NewReader(stdin).ReadString('\n')

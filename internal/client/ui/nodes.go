@@ -68,6 +68,7 @@ func verdict(t proto.Task) proto.Verdict {
 }
 
 func (s *service) overview(w http.ResponseWriter, r *http.Request) {
+	s = s.view()
 	var group sync.WaitGroup
 	configured := s.snapshot()
 	rows := []object{}
@@ -92,6 +93,7 @@ func (s *service) overview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *service) node(w http.ResponseWriter, r *http.Request) {
+	s = s.view()
 	v, ok := s.Lookup(r.Context(), s.snapshot(), r.PathValue("name"))
 	if !ok {
 		fail(w, 404, "unknown_server")
@@ -133,6 +135,7 @@ func messages(name string, p proto.EventsResponse) []object {
 }
 
 func (s *service) events(w http.ResponseWriter, r *http.Request) {
+	s = s.view()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	w.Header().Set("Content-Type", "application/x-ndjson")

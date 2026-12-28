@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -22,6 +23,7 @@ import (
 type object = map[string]any
 type service struct {
 	*router.Router
+	pool        *router.TransportPool
 	mu          sync.RWMutex
 	servers     []config.Server
 	version     string
@@ -38,10 +40,18 @@ func Serve(ctx context.Context, rt *router.Router, addr string, panel, machine b
 
 func ServeWithBuild(ctx context.Context, rt *router.Router, addr string, panel, machine bool, version, commit string, in io.Reader, out io.Writer, allowed ...string) error {
 	s := &service{Router: rt, servers: rt.Config.Servers, version: version, commit: commit}
+	defer func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.pool != nil {
+			s.pool.CloseIdleConnections()
+		}
+	}()
 	return loopback.Serve(ctx, s.handler, addr, panel, machine, in, out, allowed...)
 }
 
 func (s *service) handler(origin, key string, allowed ...string) http.Handler {
+	s.pool = new(router.TransportPool)
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/overview", s.overview)
 	m.HandleFunc("GET /api/update", s.update)
@@ -82,6 +92,24 @@ func (s *service) snapshot() []config.Server {
 	return s.servers
 }
 
+// Pin the configured aliases and transports together for an entire request.
+func (s *service) view() *service {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rt := *s.Router
+	rt.Pool = s.pool
+	rt.Config.Servers = s.servers
+	return &service{Router: &rt, servers: s.servers}
+}
+
+func configError(w http.ResponseWriter, err error) {
+	if errors.Is(err, config.ErrTargetChanged) {
+		fail(w, 400, "target_changed")
+	} else {
+		fail(w, 400, "invalid_config")
+	}
+}
+
 func (s *service) settings(w http.ResponseWriter, r *http.Request) {
 	file, _ := config.UserConfigPath()
 	project, _ := config.ProjectConfigPath()
@@ -100,12 +128,14 @@ func (s *service) settings(w http.ResponseWriter, r *http.Request) {
 			var cfg config.Config
 			cfg, err = config.Load()
 			if err == nil {
+				s.pool.CloseIdleConnections()
+				s.pool = new(router.TransportPool)
 				s.servers = cfg.Servers
 			}
 		}
 		s.mu.Unlock()
 		if err != nil {
-			fail(w, 400, "invalid_config")
+			configError(w, err)
 			return
 		}
 	}
@@ -113,19 +143,21 @@ func (s *service) settings(w http.ResponseWriter, r *http.Request) {
 	for _, v := range s.snapshot() {
 		rows = append(rows, v.Redacted())
 	}
-	send(w, object{"servers": rows, "user_config_path": file, "project_config_path": project})
+	send(w, object{"credentials": config.Credentials(file), "servers": rows, "user_config_path": file, "project_config_path": project})
 }
-
-var errKey = errors.New("invalid credential")
 
 func (s *service) connect(ctx context.Context, v config.Server, action string) (*api.Client, api.ServerInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	token, err := v.Token(ctx)
-	if err != nil {
-		return nil, api.ServerInfo{}, errKey
+	rt := *s.Router
+	if action == "test" {
+		rt.Pool = new(router.TransportPool)
+		defer rt.Pool.CloseIdleConnections()
 	}
-	c := api.New(v.URL, token, s.Transport)
+	c, err := rt.ClientFor(ctx, v)
+	if err != nil {
+		return nil, api.ServerInfo{}, err
+	}
 	i, err := c.ServerInfo(ctx)
 	if err != nil {
 		return nil, api.ServerInfo{}, err
@@ -148,12 +180,15 @@ func (s *service) connect(ctx context.Context, v config.Server, action string) (
 
 func code(err error) string {
 	var e *api.APIError
+	var re *router.Error
 	switch {
 	case err == nil:
 		return ""
 	case errors.Is(err, state.ErrInstanceChanged):
 		return "instance_changed"
-	case errors.Is(err, errKey):
+	case api.TLSCode(err) != "":
+		return api.TLSCode(err)
+	case errors.As(err, &re) && re.Code == "invalid_credentials":
 		return "invalid_credentials"
 	case errors.As(err, &e) && e.StatusCode == 401 || strings.HasPrefix(err.Error(), "HTTP 401:"):
 		return "unauthorized"
@@ -178,11 +213,30 @@ func (s *service) test(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := u.Resolve(old)
 	if err != nil {
-		fail(w, 400, "invalid_config")
+		configError(w, err)
 		return
 	}
 	_, i, err := s.connect(r.Context(), v, "test")
 	k := code(err)
 	msg := map[string]string{"unauthorized": "401 未授权", "offline": "网络或服务异常", "invalid_credentials": "凭证不可用", "instance_changed": "实例指纹变更"}
-	send(w, object{"ok": err == nil, "user": i.User, "instance_id": i.InstanceID, "instance_changed": k == "instance_changed", "server_version": i.ServerVersion, "protocol_version": i.Protocol, "error_code": k, "error_message": msg[k]})
+	if api.TLSCode(err) != "" {
+		msg[k] = k
+	}
+	var status int
+	var ae *api.APIError
+	if errors.As(err, &ae) {
+		status = ae.StatusCode
+	} else if err != nil {
+		// An upstream proxy may return a plain HTTP error without an API envelope.
+		fmt.Sscanf(err.Error(), "HTTP %d:", &status)
+	}
+	out := object{
+		"tls_verified": i.PeerNotAfter != nil, "server_not_after": i.PeerNotAfter,
+		"ok": err == nil, "user": i.User, "instance_id": i.InstanceID, "instance_changed": k == "instance_changed",
+		"server_version": i.ServerVersion, "protocol_version": i.Protocol, "error_code": k, "error_message": msg[k],
+	}
+	if status != 0 {
+		out["error_status"] = status
+	}
+	send(w, out)
 }

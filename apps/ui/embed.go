@@ -3,5 +3,5 @@ package ui
 
 import "embed"
 
-//go:embed index.html app.css app.js shell.js shells/*.js
+//go:embed index.html favicon.svg app.css app.js i18n.js shell.js shells/*.js
 var Files embed.FS

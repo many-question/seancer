@@ -374,6 +374,16 @@ key_env = "SEANCER_KEY_HZ_A"  # Read key from environment variable
 discover_relays = true        # Default true: auto-discover relay nodes declared by this gateway (§2.3)
 
 [[servers]]
+name = "entry"                # Private CA + mTLS + SNI entry gateway
+url = "https://192.0.2.10"
+key_env = "SEANCER_ENTRY_KEY"
+ca_file = "credentials/team/ca.crt"
+client_cert = "credentials/team/client.crt"
+client_key = "credentials/team/client.key"
+server_name = "gateway.example.org"
+proxy = "direct"
+
+[[servers]]
 name = "ws1"
 url = "http://10.0.3.21:8080"
 key_cmd = "pass show seancer/ws1"   # Key can also be read from command output
@@ -413,6 +423,13 @@ routing = { strategy = "priority", order = ["hz-a"] }
 ```
 
 The optional `discover_relays` field in `[[servers]]` is a boolean (default `true`); setting it to `false` disables expanding relay nodes declared in that server's `info.relays` (§2.3).
+
+Optional per-entry TLS and proxy fields on `[[servers]]`:
+
+- `ca_file`, `client_cert`, `client_key`: PEM files (each must be a regular file `<= 1 MiB`, loaded lazily on first connect). Relative paths resolve strictly against the directory containing user `config.toml` (absolute paths and `~/` / `~\` are also supported). Specifying `ca_file` trusts only CAs in that file without falling back to OS roots. `client_cert` (chain permitted) and unencrypted `client_key` must be paired and enforce `TLS 1.3` minimum; API Keys are still required alongside mTLS. TLS fields are forbidden on `http://` URLs.
+- `server_name`: optional ASCII DNS hostname used for TLS SNI, server certificate verification, and HTTP `Host` while keeping the dial address and port from `url` (useful for bare-IP endpoints behind SNI-gated `ssl_reject_handshake on` Nginx gateways).
+- `proxy`: `"direct"` or `"env"` (defaults to `"direct"` when `client_cert` is set, `"env"` otherwise; `https://` proxies are rejected when custom TLS settings are active to prevent leaking private client credentials).
+- Each explicit `[[servers]]` entry uses an isolated transport pool inherited by its discovered 1-hop relays. Changing the target scheme, host, port, base path, `ca_file`, or `server_name` requires explicitly re-supplying credentials. In Web/Desktop/VS Code UI settings, credential bundles are selected from `<user_config_dir>/credentials/<name>/{ca.crt,client.crt,client.key}` (custom CLI paths are preserved read-only). Use `seancer config add ... --replace --clear-tls` to clear TLS settings, and `seancer servers --json` to inspect normalized TLS diagnostics (`tls_ca_invalid`, `tls_client_invalid`, `tls_server_untrusted`, `tls_certificate_expired`, `tls_handshake_failed`).
 
 Rules for `[[rules]]`:
 

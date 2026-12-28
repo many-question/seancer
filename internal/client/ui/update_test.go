@@ -94,7 +94,7 @@ func TestUpdateEndpoint(t *testing.T) {
 	}
 	// Failure returns 200 with error string and does not cache failure.
 	fail.Store(true)
-	if res := call("/api/update?force=1"); res.Error == "" || res.Available {
+	if res := call("/api/update?force=1"); res.Error == "" || res.Available || res.ErrorCode != "update_http" || res.ErrorStatus != 503 {
 		t.Fatalf("expected error payload on 503: %+v", res)
 	}
 }

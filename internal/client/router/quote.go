@@ -135,6 +135,9 @@ func rank(p *Placement, route config.Routing) ([]*Candidate, error) {
 		ready = append(ready, c)
 	}
 	if len(ready) == 0 {
+		if len(p.Candidates) == 1 && strings.HasPrefix(p.Candidates[0].Excluded, "tls_") {
+			return nil, fail(3, p.Candidates[0].Excluded, p.Candidates[0].Detail)
+		}
 		if bad != "" {
 			return nil, fail(2, "bad_request", bad)
 		}

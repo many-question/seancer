@@ -94,7 +94,7 @@ func (r *Router) refresh(ctx context.Context, configured []config.Server) {
 		wg.Go(func() {
 			probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			c, err := r.client(probe, s)
+			c, err := r.ClientFor(probe, s)
 			if err != nil {
 				return
 			}

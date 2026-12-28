@@ -4,9 +4,6 @@ export function http(origin, key) {
       headers: {'X-Seancer-Key':key, 'Content-Type':'application/json'}})
     if (!res.ok) {
       const error = await res.json().catch(()=>({}))
-      if (res.status===401 && error.error_code==='unauthorized_ui') {
-        throw new Error('本地 UI 服务已重启或会话密钥失效，请打开新地址')
-      }
       throw new Error(error.error_code || 'HTTP ' + res.status)
     }
     return res

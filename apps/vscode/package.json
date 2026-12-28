@@ -3,6 +3,7 @@
   "displayName": "Seancer",
   "description": "Monitor Seancer tasks and manage server connections in the sidebar.",
   "publisher": "many-question",
+  "icon": "media/icon-128.png",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -23,6 +23,8 @@ type Router struct {
 	Config        config.Config
 	State         *state.Store
 	Transport     http.RoundTripper
+	Pool          *TransportPool
+	checkLease    func(context.Context) error
 	LeaseTTL      time.Duration
 	LimitCallWait bool // Also bound synchronous retries during Wait.
 }
@@ -133,6 +135,9 @@ func classify(err error) error {
 	if errors.As(err, &e) {
 		return e
 	}
+	if code := api.TLSCode(err); code != "" {
+		return fail(5, code, err)
+	}
 	if errors.Is(err, state.ErrIdempotencyExpired) {
 		return fail(5, "idempotency_expired", err)
 	}
@@ -154,17 +159,9 @@ func classify(err error) error {
 	return fail(5, "client_error", err)
 }
 
-func (r *Router) client(ctx context.Context, s config.Server) (*api.Client, error) {
-	token, err := s.Token(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return api.New(s.URL, token, r.Transport), nil
-}
-
 func (r *Router) identify(ctx context.Context, name string) (*api.Client, proto.Info, error) {
 	if s, ok := r.Lookup(ctx, r.Config.Servers, name); ok {
-		c, err := r.client(ctx, s)
+		c, err := r.ClientFor(ctx, s)
 		if err != nil {
 			return nil, proto.Info{}, err
 		}

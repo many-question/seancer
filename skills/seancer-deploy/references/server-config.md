@@ -118,21 +118,11 @@ WantedBy=multi-user.target
 - **`Delegate=yes` Is Essential**: during `cgroup_bwrap` startup, `seancerd` runs a real probe (`VerifySandbox`) that verifies writes to read-only mounts return `EROFS`, creates a temporary child cgroup under the delegated subtree, writes `memory.max`, `memory.swap.max`, `cpu.max`, and `pids.max`, and migrates a probe child process. Missing controller delegation causes startup to fail immediately.
 - The repository template `deploy/seancerd.service` omits `EnvironmentFile` by default; when using `[[relays]]` or `[gateway]` with environment-variable keys, add `EnvironmentFile=-/etc/seancer/seancerd.env` and store shared keys in `/etc/seancer/seancerd.env` (`chmod 0640`, owner `root:seancer`, e.g., `SEANCER_GW_KEY_WORKER_A=...`) so both the `seancer` daemon and `sudo -u seancer ... admin` can read it.
 
-### 2.2 Unbuffered Streaming Nginx TLS Reverse Proxy
+### 2.2 Nginx TLS 1.3 + SNI + mTLS Reverse Proxy
 
-```nginx
-location /v1/ {
-    client_max_body_size 10g;
-    proxy_pass http://127.0.0.1:8080;
-    proxy_http_version 1.1;
-    proxy_set_header Connection "";
-    proxy_request_buffering off;
-    proxy_buffering off;
-    proxy_read_timeout 90s;
-    proxy_send_timeout 90s;
-}
-```
-
+- Include `deploy/nginx.example.conf` inside Nginx's `http {}` block on a dedicated listener (Nginx >= 1.19.4) and bind `seancerd` to `server.listen = "127.0.0.1:18480"`. Keep loopback `server.internal_url` aligned with the same port (e.g., `http://127.0.0.1:18480`). Replace the example hostname, certificate chain, private key, client CA, and CRL path, tune per-certificate rate limits (`$ssl_client_serial`), then run `nginx -t` and reload.
+- Only handshakes presenting the matching SNI enter the protected virtual host (`ssl_reject_handshake on` on the default host); clients must pass both TLS 1.3 client-certificate verification and Seancer API Key auth. Bare-IP clients configure matching `server_name`. Reload Nginx after rotating certificates or updating the CRL.
+- Block `/v1/_gateway/` and `/` publicly, forward only public API headers (`Authorization`, `X-Seancer-Relay-Hop`, `Content-Type`, `Range`) so all `X-Seancer-Gateway-*` headers are dropped, keep internal cluster wallet sync on a private network, and keep request/response buffering and `proxy_next_upstream` disabled.
 - `/v1/relays/{name}/v1/{path...}` also sits under the `/v1/` prefix, so this block automatically covers all 1-hop relay traffic with no extra `location` block needed.
 - If you increase `limits.max_upload_bytes`, `limits.max_wait_s`, or `limits.call.max_runtime_s`, raise `client_max_body_size` and `proxy_read_timeout`/`proxy_send_timeout` accordingly.
 
