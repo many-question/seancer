@@ -108,6 +108,7 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.wrapper[-1], 'include "./_input/tb/demo.scs"')
         (src / "main.sp").write_text("* spice")
         result = self.simulate(dict(save_raw=False, errpreset="moderate"), src)
+        self.assertEqual(self.wrapper[-2:], ["simulator lang=spice", '.include "./_input/main.sp"'])
         self.assertEqual(result["outputs"], {"log": "sim.spectre.log"})
         self.assertFalse((self.work / "raw").exists())
         self.assertEqual(self.argv[0], "seancer_run.scs")

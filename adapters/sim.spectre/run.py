@@ -187,7 +187,9 @@ def command(args, target):
         lines.append("seancer_temp options temp={}".format(args["temp"]))
     if target.suffix.lower() in SPICE:
         lines.append("simulator lang=spice")
-    lines.append("include " + quoted("./" + str(target)))
+        lines.append(".include " + quoted("./" + str(target)))
+    else:
+        lines.append("include " + quoted("./" + str(target)))
     WRAPPER.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     cmd = [os.environ.get("SPECTRE_BIN", "spectre"),

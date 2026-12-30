@@ -22,6 +22,9 @@ if 'include "../models/cell.scs"' in source:
     assert (entry.parent / "../models/cell.scs").read_text() == "// bundled"
 if source.startswith("* spice"):
     assert wrapper.splitlines()[-2] == "simulator lang=spice"
+    assert wrapper.splitlines()[-1].startswith(".include "), "SFE-1802: expected .include in spice section"
+else:
+    assert wrapper.splitlines()[-1].startswith("include ")
 print("Version 26.1.0.427 64bit", flush=True)
 print("Transient Analysis " + chr(96) + "tran': time = (0 s -> 1 ns)", flush=True)
 if "wait-for-test" in source:

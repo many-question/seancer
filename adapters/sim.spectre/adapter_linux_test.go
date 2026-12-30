@@ -126,7 +126,7 @@ func TestFetch(t *testing.T) {
 	}
 	for _, tc := range []struct{ input, mode, fetch, marker string }{
 		{"tb/test.scs", "batch", "auto", `include "./_input/tb/test.scs"`},
-		{"test.spi", "call", "all", "simulator lang=spice"},
+		{"test.spi", "call", "all", "simulator lang=spice\n.include \"./_input/netlist.spi\""},
 	} {
 		want := 0
 		if tc.mode == "batch" {
