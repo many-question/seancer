@@ -26,6 +26,12 @@ func (r *Router) quote(ctx context.Context, j *job, c *Candidate) {
 	defer cancel()
 	c.ComputePerMin, c.PriceUnit, c.StartNow = 0, "", true
 	c.expires = time.Time{}
+	c.PriceMultiplier = 0
+	defer func() {
+		if c.PriceMultiplier == 0 && c.info.Price.Multiplier > 0 {
+			c.PriceMultiplier = c.info.Price.Multiplier
+		}
+	}()
 	if t := c.Tasks[""]; t.Mode == proto.Call {
 		cached, err := r.State.Quotes(ctx, c.info.InstanceID, c.info.User)
 		if err != nil {
@@ -76,6 +82,7 @@ func (r *Router) quote(ctx context.Context, j *job, c *Candidate) {
 			if !q.ExpiresAt.IsZero() && (c.expires.IsZero() || q.ExpiresAt.Before(c.expires)) {
 				c.expires = q.ExpiresAt
 			}
+			c.PriceMultiplier = max(c.PriceMultiplier, q.PriceMultiplier)
 			c.PriceUnit = q.Price.Unit
 			used := min(count, q.MaxTasks)
 			for _, name := range names[:used] {

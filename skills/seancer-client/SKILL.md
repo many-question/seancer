@@ -81,7 +81,7 @@ tasks:
 
 ### Step 5: Circuit Simulation (`sim.spectre@1`) Quick Examples
 
-**Never hardcode server-side PDK `include` paths** inside your netlist. Pass the logical process name advertised by the site (for example, a flat process like `example180` without `variant`, or a multi-variant process like `example28` supporting `v18` / `v25`; check `seancer servers` for the actual list) and process corner (`tt`/`ss`/`ff`/`sf`/`fs`), letting the server assemble models, `temp`, and `vars` automatically:
+**Never hardcode server-side PDK `include` paths** inside your netlist. Check `seancer kind sim.spectre` for each server's optional `catalog.pdks` (logical process names, variants, and corners) before submitting, letting the server assemble models, `temp`, and `vars` automatically:
 
 ```bash
 # 1. Flat-process single-netlist simulation (do NOT pass variant when the process has no variants)
@@ -146,12 +146,13 @@ seancer result "$PEX_HANDLE" --fetch all -o ./pex_out && tar -xzf ./pex_out/pex.
 3. **Naming and Bulk Cleanup Boundaries for Auto-Discovered Relay Nodes**:
    - 1-hop relay nodes expanded from an entry are cached only in the local SQLite state database and **are never written back to user `config.toml`**. If a relay shares a name with an explicitly configured `[[servers]]` entry, the explicit config wins; if multiple entries expose identically named relays, later ones are disambiguated as `<gateway>.<relay>`.
    - **Safety guard**: `seancer gc` without `--server` and `seancer purge --all-servers` **operate only on nodes explicitly configured in `config.toml` by default**. To clean a single relay node pass `--server <relay_alias>`, or opt in explicitly to all live-discovered 1-hop relays with `--all-servers --include-relays`.
-   - **Cross-node workflow spreading**: workflow files stay atomic on one server by default; for independent multi-task `batch` sweeps pass `--spread` (or top-level `route.spread: true`) to scatter independent components across nodes while keeping `run_id` recovery safe.
+   - **Cross-node workflow spreading**: workflow files stay atomic on one server by default; for independent multi-task `batch` sweeps pass `--spread` (or top-level `route.spread: true`) to scatter independent components across nodes while keeping `run_id` recovery safe. Campaign affinity is off by default (`routing.affinity.key = ""`); opt in explicitly via `[routing.affinity]` or `[[rules]]` when co-location is needed.
+   - **Pricing, shared wallets, and large waveforms**: inspect candidate `price_multiplier` values in `seancer plan`, count each account in `seancer usage` → `shared_wallets` once, and for large transient/MC simulations use `sim.spectre@1` `raw_mode=dir` paired with same-server `post.waveform@1` (`list` / `summary` / `slice`, plus `live_task` for running transient inspection).
 4. **Verify TOFU Instance Identity Changes (`instance_changed`) Carefully**: when a node returns `instance_changed`, that node and its associated relay caches are automatically disabled. Always verify with the server operators that the server was genuinely wiped and rebuilt (rather than misrouted or man-in-the-middle intercepted) before running `seancer servers --accept <name>`. **Never auto-accept silently.**
 
 ## 3. Reference Manuals (Read On Demand)
 
-- All 12 parameter constraints for Spectre 26.1 (`sim.spectre@1`), flat/multi-variant logical PDK and corner selection, path-free netlists, multi-corner PVT templates, and error troubleshooting: see [references/spectre-sim.md](references/spectre-sim.md)
+- Full parameter constraints for Spectre 26.1 (`sim.spectre@1`, including `aps++`, `postlayout`, `rcnet_fmax`, `postlpreset`, `raw_mode=dir`, `flushtime`/`flushpoints`, `checkpoint`/`recover`), `post.waveform@1` extraction & live transient probes, and error troubleshooting: see [references/spectre-sim.md](references/spectre-sim.md)
 - Calibre 2025.2 (`layout.calibre-{drc,lvs,pex}@1`) static `pdk`+`rule` boundaries, full parameter reference, DRC/LVS (`exit_code=7` and `not_compared`) verdicts, and three-stage PEX extraction with `pex.tar.gz` companion file unpacking rules: see [references/calibre-verify.md](references/calibre-verify.md)
 - Configuration hierarchy and field defaults, all 21 CLI subcommands and actual flags, exit codes `0–7`, and complete `seancer mcp` tool parameter table: see [references/cli-and-mcp.md](references/cli-and-mcp.md)
 - Launch methods for all four UI forms (`seancer ui`, `--panel`, Tauri desktop, VS Code Remote-SSH sidebar), same-port loopback Origin rules, and Windows WebView2 linking notes: see [references/ui-and-shells.md](references/ui-and-shells.md)

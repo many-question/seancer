@@ -76,6 +76,10 @@ func applyGrant(r *http.Request, u store.User, db *store.Store, a *scheduler.Adm
 	if g.WorkerID != db.InstanceID {
 		return r, nil
 	}
+	g.Budget.Shared = true
+	if g.Budget.WalletID == "" {
+		g.Budget.WalletID = db.EntryID()
+	}
 	update := store.SyncRequest{WorkerID: g.WorkerID, IssuedAt: g.IssuedAt, Users: []store.Credit{g.Credit}}
 	if db.InstallGate(update, false)[u.Name] {
 		a.CreditChanged(u.ID)

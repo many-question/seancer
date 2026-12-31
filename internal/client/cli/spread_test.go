@@ -27,7 +27,7 @@ func TestSpreadCLI(t *testing.T) {
 			case "/v1/usage":
 				out = proto.Usage{}
 			case "/v1/quotes":
-				out = proto.Quote{QuoteSnapshot: proto.QuoteSnapshot{ID: "q", MaxTasks: 10, Price: proto.ComputePrice{Unit: "CNY"}}}
+				out = proto.Quote{PriceMultiplier: 2, QuoteSnapshot: proto.QuoteSnapshot{ID: "q", MaxTasks: 10, Price: proto.ComputePrice{Unit: "CNY"}}}
 			case "/v1/tasks/batch":
 				if name == "bb" {
 					w.WriteHeader(503)
@@ -54,7 +54,7 @@ func TestSpreadCLI(t *testing.T) {
 	for _, args := range []string{"plan -f spread.yaml", "plan --spread -f atomic.yaml"} {
 		var data object
 		line := invoke(t, false, 0, strings.Fields(args)...)
-		if json.Unmarshal([]byte(line), &data) != nil || data["task_servers"].(object)["a"] != "aa" || data["task_servers"].(object)["b"] != "bb" || data["uploads_by_server"] == nil {
+		if !strings.Contains(line, `"price_multiplier":2`) || json.Unmarshal([]byte(line), &data) != nil || data["task_servers"].(object)["a"] != "aa" || data["task_servers"].(object)["b"] != "bb" || data["uploads_by_server"] == nil {
 			t.Fatal(line)
 		}
 	}
@@ -62,8 +62,11 @@ func TestSpreadCLI(t *testing.T) {
 		t.Fatal(text)
 	}
 	plain := invoke(t, false, 0, "plan", "-f", "atomic.yaml")
-	if strings.Contains(plain, "placements") || !strings.Contains(plain, "placement") {
+	if !strings.Contains(plain, `"price_multiplier":2`) || strings.Contains(plain, "placements") || !strings.Contains(plain, "placement") {
 		t.Fatal(plain)
+	}
+	if single := invoke(t, false, 0, "plan", "echo"); !strings.Contains(single, `"price_multiplier":2`) {
+		t.Fatal(single)
 	}
 	if accepted.Load() != 0 {
 		t.Fatal("plan submitted")

@@ -452,6 +452,11 @@ func (r *Router) inputs(ctx context.Context, j *job, c *Candidate, servers map[s
 				if err != nil {
 					return err
 				}
+				if remote.Type == "dir" {
+					if err = c.pin(ref.Server); err != nil {
+						return err
+					}
+				}
 				rec.SHA256 = remote.SHA256
 				if rec.Kind == "data" && len(rec.SHA256) != 64 {
 					return errors.New("data missing sha256")

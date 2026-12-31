@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Seancer Spectre 26.1 adapter. All paths below are relative to the task cwd."""
 from contextlib import ExitStack
 import json
@@ -53,12 +54,27 @@ def parameters():
         require(not ({"variant", "corner"} & args.keys()), "variant and corner require pdk")
     engine = args.setdefault("engine", "classic")
     args.setdefault("format", "psfxl")
-    require(type(args.setdefault("save_raw", True)) is bool, "invalid save_raw")
+    require(type(args.get("save_raw", True)) is bool, "invalid save_raw")
+    mode = args.setdefault("raw_mode", "archive" if args.get("save_raw", True) else "none")
+    require("save_raw" not in args or args["save_raw"] == (mode != "none"), "conflicting save_raw and raw_mode")
+    require(type(args.setdefault("checkpoint", False)) is bool, "invalid checkpoint")
+    for key in ("ckptclock_s", "flushpoints"):
+        if key in args:
+            require(type(args[key]) is int and args[key] >= 1, "invalid " + key)
+    require("ckptclock_s" not in args or args["checkpoint"], "ckptclock_s requires checkpoint")
+    if "flushtime" in args:
+        require(number(args["flushtime"]) and args["flushtime"] > 0, "invalid flushtime")
     if engine == "spectrex":
         args.setdefault("preset", "cx")
         require("errpreset" not in args, "Spectre X uses preset instead of errpreset")
     else:
         require("preset" not in args, "preset requires spectrex")
+        require("postlpreset" not in args, "postlpreset requires spectrex")
+    if "postlayout" in args:
+        require(engine in ("aps", "aps++"), "postlayout requires aps or aps++")
+    if "rcnet_fmax" in args:
+        require("postlayout" in args, "rcnet_fmax requires postlayout")
+        require(number(args["rcnet_fmax"]) and args["rcnet_fmax"] > 0, "invalid rcnet_fmax")
     if "threads" in args:
         n = args["threads"]
         require(type(n) is int and 1 <= n <= 64, "threads must be an integer in 1..64")
@@ -134,7 +150,7 @@ def stage(entry):
 
 def directory(value):
     p = Path(value)
-    require(p.is_absolute() and p.is_dir(), "PDK root must be an existing absolute directory")
+    require(p.is_absolute() and p.is_dir(), "PDK mount must be an existing absolute directory")
     return p.resolve()
 
 
@@ -146,13 +162,43 @@ def model_path(root, name, is_dir=False):
     return path
 
 
-def models(args, lines, search):
-    if "pdk" not in args:
-        return
+def read_pdks():
     config = os.environ.get("SPECTRE_PDKS_FILE", "/etc/seancer/spectre-pdks.json")
     with open(config, encoding="utf-8") as f:
-        catalog = json.load(f)
-    pdk = catalog.get(logical_name(args["pdk"], "pdk"))
+        return json.load(f)
+
+
+def catalog():
+    def corners(group, fallback=None):
+        require(isinstance(group.get("corners"), dict) and group["corners"], "invalid corners")
+        keys = sorted(logical_name(k, "corner") for k in group["corners"])
+        result = {"corners": keys}
+        default = group.get("default_corner", fallback)
+        if "default_corner" in group or fallback is not None:
+            require(default in keys, "invalid default_corner")
+            result["default_corner"] = logical_name(default, "default_corner")
+        return result
+
+    pdks = {}
+    for name, site in read_pdks().items():
+        logical_name(name, "pdk")
+        if "variants" not in site:
+            pdks[name] = corners(site)
+            continue
+        require(isinstance(site["variants"], dict) and site["variants"], "invalid variants")
+        variants = {logical_name(k, "variant"): corners(v, site.get("default_corner"))
+                    for k, v in site["variants"].items()}
+        pdks[name] = {"variants": variants}
+        if "default_variant" in site:
+            require(site["default_variant"] in variants, "invalid default_variant")
+            pdks[name]["default_variant"] = logical_name(site["default_variant"], "default_variant")
+    print(json.dumps({"pdks": pdks}, sort_keys=True))
+
+
+def models(args, lines, search, private, explicit):
+    if "pdk" not in args:
+        return []
+    pdk = read_pdks().get(logical_name(args["pdk"], "pdk"))
     require(pdk, "unknown PDK: " + args["pdk"])
     if "variants" in pdk:
         variant = args.setdefault("variant", pdk.get("default_variant"))
@@ -164,7 +210,16 @@ def models(args, lines, search):
     name = args.setdefault("corner", group.get("default_corner", pdk.get("default_corner")))
     corner = group["corners"].get(logical_name(name, "corner"))
     require(corner, "unknown or missing corner")
+    if "redact_prefixes" in pdk:
+        prefixes = pdk["redact_prefixes"]
+        require(isinstance(prefixes, list) and prefixes and
+                all(isinstance(p, str) and p.startswith("/") and not re.search(r"[\x00-\x1f\x7f-\x9f]", p)
+                    for p in prefixes), "invalid redact_prefixes")
+        explicit.update(prefixes)
+    private.add(pdk["root"])
+    private.update(pdk.get("extra_readonly_dirs", []))
     root = directory(pdk["root"])
+    mounts = [root] + [directory(d) for d in pdk.get("extra_readonly_dirs", [])]
     search.extend(model_path(root, d, True) for d in pdk.get("include_dirs", []))
     for item in corner["includes"]:
         line = "include " + quoted(model_path(root, item["file"]))
@@ -175,16 +230,21 @@ def models(args, lines, search):
     for line in corner.get("extra_lines", []):
         require(isinstance(line, str) and len(line.splitlines()) == 1, "invalid extra_lines")
         lines.append(line)
+    return mounts
 
 
 def command(args, target):
     lines = ["// Seancer Spectre wrapper", "simulator lang=spectre"]
     search = [STAGE]
-    models(args, lines, search)
+    private, prefixes = set(), set()
+    mounts = models(args, lines, search, private, prefixes)
+    private.update(map(str, mounts))
     for key, value in sorted(args.get("vars", {}).items()):
         lines.append("parameters {}={}".format(key, value))
     if "temp" in args:
         lines.append("seancer_temp options temp={}".format(args["temp"]))
+    if "ckptclock_s" in args:
+        lines.append("seancer_ckpt options ckptclock={}".format(args["ckptclock_s"]))
     if target.suffix.lower() in SPICE:
         lines.append("simulator lang=spice")
         lines.append(".include " + quoted("./" + str(target)))
@@ -192,22 +252,48 @@ def command(args, target):
         lines.append("include " + quoted("./" + str(target)))
     WRAPPER.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    cmd = [os.environ.get("SPECTRE_BIN", "spectre"),
-           str(WRAPPER), "-log", "-format", args["format"], "-raw", str(RAW)]
+    cmd = [os.environ.get("SPECTRE_BIN", "/usr/local/bin/spectre261-sandbox")]
+    mode = os.environ.get("SPECTRE_LAUNCHER_MODE", "sandbox")
+    require(mode in ("direct", "sandbox"), "invalid SPECTRE_LAUNCHER_MODE")
+    if mode == "sandbox":
+        for mount in mounts:
+            cmd.extend(["--read-only", str(mount)])
+        cmd.append("--")
+    cmd.extend([str(WRAPPER), "-log", "-format", args["format"], "-raw", str(RAW)])
     for path in search:
         cmd.append("-I" + str(path))
-    if args["engine"] == "aps":
-        cmd.append("+aps=" + args["errpreset"] if "errpreset" in args else "+aps")
+    if args["engine"] in ("aps", "aps++"):
+        flag = "++aps" if args["engine"] == "aps++" else "+aps"
+        cmd.append(flag + "=" + args["errpreset"] if "errpreset" in args else flag)
+        if "postlayout" in args:
+            mode = args["postlayout"]
+            cmd.append("+postlayout" if mode == "default" else "+postlayout=" + mode)
+        if "rcnet_fmax" in args:
+            cmd.append("+rcnet_fmax=" + format(args["rcnet_fmax"], ".15g"))
     elif args["engine"] == "spectrex":
         cmd.append("+preset=" + args["preset"])
-    elif "errpreset" in args:
-        # errpreset belongs to tran, not the global options statement.
+        if "postlpreset" in args:
+            cmd.append("+postlpreset=" + args["postlpreset"])
+    keys = ("errpreset", "flushtime", "flushpoints") if args["engine"] == "classic" else ("flushtime", "flushpoints")
+    params = ["tran {} {}\n".format(key, args[key]) for key in keys if key in args]
+    if params:
         defaults = Path("seancer_defaults.txt")
-        defaults.write_text("tran errpreset " + args["errpreset"] + "\n", encoding="ascii")
+        defaults.write_text("".join(params), encoding="ascii")
         cmd.extend(["+paramdefault", str(defaults)])
     if args["engine"] != "classic" and "threads" in args:
         cmd.append("+mt=" + str(args["threads"]))
-    return cmd
+    if args["checkpoint"]:
+        cmd.extend(["+checkpoint", "-savestate"])
+    inputs = json.loads(os.environ["SEANCER_INPUTS"])
+    if "checkpoint" in inputs:
+        src = Path(inputs["checkpoint"])
+        require(stat.S_ISREG(src.lstat().st_mode), "checkpoint must be a regular file")
+        shutil.copyfile(src, STAGE / "recover.ckpt")
+        cmd.append("+recover=./_input/recover.ckpt")
+    boundary = br"(?:(?<![\w./-])|(?<=-I))"
+    patterns = [(boundary if p not in private else b"") + re.escape(os.fsencode(p)) + br'[^\s"\'<>|;,)]*'
+                for p in sorted(private | prefixes, key=len, reverse=True)]
+    return cmd, re.compile(b"|".join(patterns)) if patterns else None
 
 
 COMPLETE = re.compile(
@@ -244,7 +330,39 @@ def diagnostics(stream, summary):
     return clean_completion
 
 
-def archive_raw(save, candidate, outputs):
+def collect_checkpoint(outputs):
+    # Recovery can leave the original raw directory with only restart files.
+    resumed = Path("raw0")
+    candidates = list(Path(".").glob("*.ckpt"))
+    for folder in (RAW, resumed):
+        if not folder.is_symlink() and folder.is_dir():
+            candidates.extend(folder.rglob("*.ckpt"))
+    latest = max((p for p in candidates if stat.S_ISREG(p.lstat().st_mode) and p.stat().st_size),
+                 key=lambda p: p.stat().st_mtime_ns, default=None)
+    if latest:
+        dst = Path("checkpoint.ckpt")
+        if latest != dst:
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
+            shutil.copyfile(latest, dst)
+        outputs["checkpoint"] = str(dst)
+    if resumed.is_symlink() or not resumed.is_dir() or not any(resumed.iterdir()):
+        return
+    if RAW.is_symlink():
+        return
+    if RAW.exists():
+        if not RAW.is_dir():
+            return
+        for path in RAW.rglob("*"):
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                return
+            if path.is_file() and path.suffix != ".ckpt" and path.stat().st_size:
+                return
+        shutil.rmtree(RAW)
+    resumed.rename(RAW)
+
+
+def archive_raw(save, candidate, outputs, keep_dir=False):
     archive = Path("raw.tar.gz")
     count = 0
     nonempty = False
@@ -253,11 +371,13 @@ def archive_raw(save, candidate, outputs):
     if not RAW.exists() and not RAW.is_symlink():
         return 0, False
     directory = not RAW.is_symlink() and RAW.is_dir()
+    if keep_dir and save and not directory and not candidate:
+        raise ValueError("raw_mode=dir requires directory waveforms")
     created = False
     if save or candidate:
         try:
             with ExitStack() as stack:
-                if save:
+                if save and not keep_dir:
                     tar = stack.enter_context(tarfile.open(str(archive), "x:gz", compresslevel=1))
                     created = True
                 else:
@@ -271,15 +391,21 @@ def archive_raw(save, candidate, outputs):
                             raise ValueError("invalid waveform file")
                         nonempty = False
                         break
-                    nonempty |= info.st_size > 0
+                    nonempty |= path.suffix != ".ckpt" and info.st_size > 0
+                    if save:
+                        count += 1
                     if tar:
                         tar.add(str(path), recursive=False)
-                        count += 1
         except BaseException:
             if created and archive.exists():
                 archive.unlink()
             raise
-        if save:
+        if save and keep_dir:
+            if directory and count and (not candidate or nonempty):
+                outputs["raw_dir"] = str(RAW)
+                return count, candidate
+            count, nonempty = 0, False
+        elif save:
             if count and (not candidate or nonempty):
                 outputs["raw_archive"] = str(archive)
             else:
@@ -295,32 +421,41 @@ def archive_raw(save, candidate, outputs):
 def main():
     args = parameters()
     target = stage(args.get("entry"))
-    cmd = command(args, target)
+    cmd, private = command(args, target)
     summary = {key: args.get(key) for key in (
-        "pdk", "variant", "corner", "temp", "engine", "preset", "threads", "errpreset", "format")}
+        "pdk", "variant", "corner", "temp", "engine", "preset", "threads", "errpreset", "format",
+        "postlayout", "rcnet_fmax", "postlpreset", "raw_mode", "flushtime", "flushpoints",
+        "checkpoint", "ckptclock_s")}
     summary.update(spectre_version=None, errors=0, warnings=0)
     outputs = {"log": str(LOG)}
     # LocalBackend has already attached both stdout and stderr to LOG. Open it
-    # before Spectre runs and parse that same inode after the child exits.
+    # before the launcher runs and parse that same inode after the child exits.
     with LOG.open("a+b") as log:
         started = time.monotonic()
-        if os.path.samestat(os.fstat(sys.stdout.fileno()), os.fstat(log.fileno())):
-            code = subprocess.call(cmd)
-        else:
-            # Standalone invocation: keep a log while forwarding each chunk live.
-            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-                for chunk in iter(lambda: proc.stdout.read1(65536), b""):
-                    sys.stdout.buffer.write(chunk)
-                    sys.stdout.buffer.flush()
-                    log.write(chunk)
+        attached = os.path.samestat(os.fstat(sys.stdout.fileno()), os.fstat(log.fileno()))
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            if args["checkpoint"]:
+                signal.signal(signal.SIGTERM, lambda signum, frame: proc.send_signal(signum))
+            # Assemble complete lines before redaction, including split pipe writes.
+            for line in proc.stdout:
+                if private:
+                    line = private.sub(b"[site]", line)
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+                if not attached:
+                    log.write(line)
                     log.flush()
-                code = proc.wait()
+            code = proc.wait()
+            if args["checkpoint"]:
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
         summary.update(exit_code=code, wall_time_s=round(time.monotonic() - started, 3))
         log.seek(0)
         clean_completion = diagnostics(log, summary)
         candidate = code in (139, -signal.SIGSEGV) and clean_completion and summary["errors"] == 0
-        summary["raw_files"], recover = archive_raw(args["save_raw"] and (code == 0 or candidate),
-                                                    candidate, outputs)
+        collect_checkpoint(outputs)
+        mode = args["raw_mode"]
+        summary["raw_files"], recover = archive_raw(mode != "none" and (code == 0 or candidate),
+                                                    candidate, outputs, keep_dir=mode == "dir")
         if recover:
             summary.update(raw_exit_code=code, teardown_sigsegv=True)
             log.write(("seancer: recovered completed waveform after Spectre teardown SIGSEGV "
@@ -333,6 +468,11 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, tarfile.TarError) as exc:
+        if sys.argv[1:] == ["--catalog"]:
+            catalog()
+        else:
+            main()
+    except ValueError as exc:
         sys.exit("sim.spectre: {}".format(exc))
+    except (OSError, KeyError, TypeError, AttributeError, OverflowError, RuntimeError, tarfile.TarError):
+        sys.exit("sim.spectre: invalid configuration, input or tool output")

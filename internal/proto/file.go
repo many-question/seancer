@@ -21,6 +21,7 @@ type GetFileResponse struct {
 
 type DeleteFileRequest struct{ Path string }
 type File struct {
+	Type       string    `json:"type,omitempty"`
 	Path       string    `json:"path"`
 	SizeBytes  int64     `json:"size_bytes"`
 	SHA256     string    `json:"sha256,omitempty"`

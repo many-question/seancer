@@ -1,3 +1,7 @@
 *.go text eol=lf
 go.mod text eol=lf
 go.sum text eol=lf
+adapters/*/run.py text eol=lf
+adapters/post.waveform/** text eol=lf
+adapters/*/test_adapter.py text eol=lf
+adapters/sim.spectre/testdata/mock_spectre.py text eol=lf

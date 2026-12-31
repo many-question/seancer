@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,24 @@ func TestClusterRelay(t *testing.T) {
 	ctx := t.Context()
 	entry, aa, bb := cluster(t)
 	proxy := api.New(entry.url+"/v1/relays/aa", entry.key, nil)
+	info, e := entry.Info(ctx)
+	check(t, e)
+	for _, client := range []*api.Client{entry.Client, aa.Client, bb.Client, proxy} {
+		u, err := client.Usage(ctx, proto.UsageRequest{})
+		check(t, err)
+		if u.Budget == nil || !u.Budget.Shared || u.Budget.WalletID != info.InstanceID {
+			t.Fatal(u.Budget)
+		}
+	}
+	dir := t.TempDir()
+	cli := client{t, binary(t, "seancer"), dir, filepath.Join(dir, "client.toml")}
+	cli.write(server("gw", entry.url, entry.key))
+	reported := cli.run(0, "usage")
+	wallets := reported["shared_wallets"].(obj)
+	w := wallets[info.InstanceID].(obj)
+	if len(wallets) != 1 || len(reported["servers"].(obj)) != 3 || fmt.Sprint(w["servers"]) != "[aa bb gw]" || w["budget"].(obj)["wallet_id"] != info.InstanceID {
+		t.Fatal(reported)
+	}
 	single := echoJob(0)
 	single.RequestID = "single"
 	call := echoJob(0)
@@ -99,7 +118,7 @@ func TestClusterRelay(t *testing.T) {
 		return e == nil && u.Tasks.Running+u.Tasks.Queued == 0
 	})
 	entry.credit("0")
-	_, e := proxy.SubmitTask(ctx, echoJob(0))
+	_, e = proxy.SubmitTask(ctx, echoJob(0))
 	if e == nil || !strings.Contains(e.Error(), "503") {
 		t.Fatal("new task after set 0", e)
 	}

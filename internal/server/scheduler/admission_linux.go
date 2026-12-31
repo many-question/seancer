@@ -91,7 +91,7 @@ func (a *Admission) Submit(ctx context.Context, uid string, raw []byte) (proto.T
 		if err := a.checkCredit(tx, uid, store.Now()); err != nil {
 			return err
 		}
-		_, _, err := relations(tx, uid, r, nil)
+		_, _, err := a.relations(tx, uid, r, nil)
 		return err
 	}); err != nil {
 		return t, err
@@ -149,7 +149,11 @@ func (a *Admission) Submit(ctx context.Context, uid string, raw []byte) (proto.T
 	return t, nil
 }
 
-func relations(tx *sql.Tx, uid string, r proto.TaskRequest, local map[string]bool) (map[string]bool, map[string]string, error) {
+func (a *Admission) relations(tx *sql.Tx, uid string, r proto.TaskRequest, local map[string]bool) (map[string]bool, map[string]string, error) {
+	m, _ := a.registry.Lookup(r.Kind)
+	if _, _, err := liveTarget(tx, uid, m.LiveTaskRead, r.Params); err != nil {
+		return nil, nil, err
+	}
 	deps := map[string]bool{}
 	labels := map[string]string{}
 	ids := slices.Clone(r.After)
@@ -230,7 +234,7 @@ func (a *Admission) admit(ctx context.Context, uid, id, hash string, r proto.Tas
 	}
 	err = p.Commit(ctx, func(tx *sql.Tx) error {
 		now := store.Now()
-		deps, labels, err := relations(tx, uid, r, nil)
+		deps, labels, err := a.relations(tx, uid, r, nil)
 		if err != nil {
 			return err
 		}

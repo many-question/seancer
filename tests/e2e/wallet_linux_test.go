@@ -45,6 +45,13 @@ func TestBudgetChain(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			d, admin := walletDaemon(t, bin)
+			usage, e := d.Usage(ctx, proto.UsageRequest{})
+			check(t, e)
+			raw, e := json.Marshal(usage.Budget)
+			check(t, e)
+			if usage.Budget == nil || strings.Contains(string(raw), "wallet_id") || strings.Contains(string(raw), "shared") {
+				t.Fatal(string(raw))
+			}
 			admin("limits", "alice", "--cpu", "1", "--memory-mb", "default")
 			admin("credit", "alice", "set", "0.001")
 			small := proto.TaskRequest{Kind: "echo", Mode: proto.Batch, Resources: proto.Resources{CPU: 1, MemoryMB: 128, MaxRuntimeS: 30}}

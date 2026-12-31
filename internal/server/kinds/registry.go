@@ -7,13 +7,27 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/many-question/seancer/internal/proto"
 )
 
 type Validator func(proto.TaskRequest, bool) *proto.RequestError
 
+// LiveTaskRead grants a trusted adapter a fixed view of a same-user task.
+type LiveTaskRead struct {
+	Param           string   `json:"param"`
+	AllowedKinds    []string `json:"allowed_kinds"`
+	Subpath         string   `json:"subpath"`
+	FallbackSubpath string   `json:"fallback_subpath,omitempty"`
+	Env             string   `json:"env"`
+}
+
 type Manifest struct {
+	LiveTaskRead    *LiveTaskRead `json:"live_task_read"`
+	CatalogExec     []string      `json:"catalog_exec"`
+	CatalogWatchEnv string        `json:"catalog_watch_env"`
+	catalog         *catalogCache
 	proto.Kind
 	RequiredInputs    []string             `json:"required_inputs"`
 	Exec              []string             `json:"exec"`
@@ -75,17 +89,42 @@ func (r *Registry) Register(m Manifest) error {
 			return errors.New("invalid kind mode")
 		}
 	}
+	if err := m.validateLiveRead(); err != nil {
+		return err
+	}
+	if m.CatalogExec != nil {
+		m.catalog = &catalogCache{}
+	}
 	r.entries[m.Kind.Kind] = m
 	return nil
 }
-func (r *Registry) Get(key string) (proto.Kind, bool) { m, ok := r.entries[key]; return m.Kind, ok }
-func (r *Registry) List() proto.KindsResponse {
-	var out proto.KindsResponse
-	for _, m := range r.entries {
-		k := m.Kind
-		k.Examples = nil
-		out.Items = append(out.Items, k)
+func (r *Registry) Get(key string) (proto.Kind, bool) {
+	m, ok := r.entries[key]
+	k := m.Kind
+	if m.catalog != nil {
+		k.Catalog = m.catalog.get(m)
 	}
+	return k, ok
+}
+func (r *Registry) List() proto.KindsResponse {
+	out := proto.KindsResponse{Items: make([]proto.Kind, len(r.entries))}
+	var wg sync.WaitGroup
+	i := 0
+	for key, m := range r.entries {
+		idx := i
+		i++
+		load := func() {
+			k, _ := r.Get(key)
+			k.Examples = nil
+			out.Items[idx] = k
+		}
+		if m.catalog != nil {
+			wg.Go(load)
+		} else {
+			load()
+		}
+	}
+	wg.Wait()
 	slices.SortFunc(out.Items, func(a, b proto.Kind) int { return strings.Compare(a.Kind, b.Kind) })
 	return out
 }

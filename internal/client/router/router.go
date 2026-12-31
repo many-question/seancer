@@ -67,28 +67,29 @@ type Placement struct {
 }
 
 type Candidate struct {
-	expires       time.Time
-	prepared      []preparedInput
-	TotalSlots    *int64                       `json:"total_slots,omitempty"`
-	FreeSlots     *int64                       `json:"free_slots,omitempty"`
-	Server        string                       `json:"server"`
-	ComputePerMin float64                      `json:"compute_per_min"`
-	PriceUnit     string                       `json:"price_unit,omitempty"`
-	StartNow      bool                         `json:"start_now"`
-	Tried         string                       `json:"tried,omitempty"`
-	Excluded      string                       `json:"excluded,omitempty"`
-	Detail        string                       `json:"detail,omitempty"`
-	Resources     proto.Resources              `json:"resources"`
-	Tasks         map[string]proto.TaskRequest `json:"tasks,omitempty"`
-	Uploads       pack.UploadPlan              `json:"uploads"`
-	client        *api.Client
-	info          proto.Info
-	kinds         proto.KindsResponse
-	usage         proto.Usage
-	inputs        map[string][]state.Input
-	badRequest    bool
-	mixedUnits    bool
-	pinned        *string
+	expires         time.Time
+	prepared        []preparedInput
+	TotalSlots      *int64                       `json:"total_slots,omitempty"`
+	FreeSlots       *int64                       `json:"free_slots,omitempty"`
+	Server          string                       `json:"server"`
+	PriceMultiplier float64                      `json:"price_multiplier,omitempty"`
+	ComputePerMin   float64                      `json:"compute_per_min"`
+	PriceUnit       string                       `json:"price_unit,omitempty"`
+	StartNow        bool                         `json:"start_now"`
+	Tried           string                       `json:"tried,omitempty"`
+	Excluded        string                       `json:"excluded,omitempty"`
+	Detail          string                       `json:"detail,omitempty"`
+	Resources       proto.Resources              `json:"resources"`
+	Tasks           map[string]proto.TaskRequest `json:"tasks,omitempty"`
+	Uploads         pack.UploadPlan              `json:"uploads"`
+	client          *api.Client
+	info            proto.Info
+	kinds           proto.KindsResponse
+	usage           proto.Usage
+	inputs          map[string][]state.Input
+	badRequest      bool
+	mixedUnits      bool
+	pinned          *string
 }
 
 func (c *Candidate) exclude(code string, detail any) {

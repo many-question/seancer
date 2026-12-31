@@ -1,0 +1,11 @@
+{
+  "demo_pdk": {
+    "root": "/srv/models/demo_pdk",
+    "extra_readonly_dirs": ["/srv/models/shared"],
+    "redact_prefixes": ["/srv/legacy/"],
+    "default_corner": "tt",
+    "corners": {
+      "tt": {"includes": [{"file": "models.scs", "section": "tt"}]}
+    }
+  }
+}

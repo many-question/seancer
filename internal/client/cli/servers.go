@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,6 +73,13 @@ func (c *command) servers(ctx context.Context) (object, error) {
 		return nil, err
 	}
 	servers := object{}
+	type sharedWallet struct {
+		User    string             `json:"user"`
+		Servers []string           `json:"servers"`
+		Budget  *proto.BudgetUsage `json:"budget"`
+	}
+	groups := map[[2]string]*sharedWallet{}
+	accounts := map[string]int{}
 	kinds := map[string]object{}
 	tasks := []object{}
 	var first error
@@ -90,7 +98,22 @@ func (c *command) servers(ctx context.Context) (object, error) {
 			case "servers":
 				servers[name] = r.info
 			case "usage":
-				servers[name], e = r.Usage(ctx, usage)
+				var u proto.Usage
+				u, e = r.Usage(ctx, usage)
+				servers[name] = u
+				if b := u.Budget; e == nil && b != nil && b.Shared && b.WalletID != "" {
+					key := [2]string{b.WalletID, r.info.User}
+					w := groups[key]
+					if w == nil {
+						w = &sharedWallet{User: r.info.User, Budget: b}
+						groups[key] = w
+						accounts[b.WalletID]++
+					}
+					if r.info.InstanceID == b.WalletID || (w.Budget.NextRefillAt.IsZero() && !b.NextRefillAt.IsZero()) {
+						w.Budget = b
+					}
+					w.Servers = append(w.Servers, name)
+				}
 			case "gc":
 				servers[name], e = c.gc(ctx, r)
 			case "purge":
@@ -146,6 +169,18 @@ func (c *command) servers(ctx context.Context) (object, error) {
 		}
 	}
 	data := object{"servers": servers}
+	if len(groups) > 0 {
+		wallets := map[string]*sharedWallet{}
+		for key, w := range groups {
+			id := key[0]
+			if accounts[id] > 1 {
+				id += "/" + w.User
+			}
+			wallets[id] = w
+			slices.Sort(w.Servers)
+		}
+		data["shared_wallets"] = wallets
+	}
 	if c.name == "ls" {
 		data["tasks"] = tasks
 	}

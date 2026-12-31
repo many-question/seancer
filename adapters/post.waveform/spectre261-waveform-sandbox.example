@@ -1,0 +1,18 @@
+#!/bin/bash
+# Install as a site-owned executable. Adjust these three constants together.
+set -euo pipefail
+runtime=/opt/spectre
+reader=/etc/seancer/kinds.d/post.waveform/extract.py
+license=/etc/seancer/offline.lic
+[[ $# == 6 && $1 == --read-only && $2 == /* && -d $2 && ! -L $2 &&
+   $3 == -- && $4 == "$reader" && $5 == /raw && $6 == extract.json ]] || exit 2
+# Only the fixed reader is executable as the entry point. Never import from /work.
+exec bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL \
+  --clearenv --tmpfs / --tmpfs /tmp --proc /proc --dev /dev \
+  --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
+  --ro-bind "$runtime" "$runtime" --ro-bind "$license" /license.lic \
+  --ro-bind "$reader" /extract.py --ro-bind "$2" /raw \
+  --bind "$PWD" /work --chdir /work \
+  --setenv PATH "$runtime/tools/bin:/usr/bin:/bin" --setenv HOME /tmp \
+  --setenv CDS_LIC_FILE /license.lic --setenv CDS_LIC_ONLY 1 --setenv CDS_AUTO_64BIT ALL \
+  -- "$runtime/tools/bin/cdspython" -I /extract.py /raw extract.json

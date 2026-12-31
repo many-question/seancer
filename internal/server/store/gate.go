@@ -16,6 +16,7 @@ type Grant struct {
 }
 
 type GateSnapshot struct {
+	entryID          string
 	issued, received time.Time
 	users            map[string]Grant
 }
@@ -34,7 +35,10 @@ func (s *Store) InstallGate(req SyncRequest, full bool) map[string]bool {
 	for {
 		old := s.gate.Load()
 		now := time.Now()
-		next := &GateSnapshot{issued: req.IssuedAt, received: now, users: make(map[string]Grant, len(req.Users))}
+		next := &GateSnapshot{entryID: req.EntryID, issued: req.IssuedAt, received: now, users: make(map[string]Grant, len(req.Users))}
+		if next.entryID == "" && old != nil {
+			next.entryID = old.entryID
+		}
 		if full {
 			if old != nil && !req.IssuedAt.After(old.issued) {
 				return nil
@@ -50,10 +54,12 @@ func (s *Store) InstallGate(req SyncRequest, full bool) map[string]bool {
 			} else if !req.IssuedAt.After(old.issued) {
 				return nil
 			}
+			next.entryID = old.entryID
 			next.received, next.issued, next.users = old.received, old.issued, maps.Clone(old.users)
 		}
 		changed := map[string]bool{}
 		for _, u := range req.Users {
+			u.Budget.Shared, u.Budget.WalletID = true, next.entryID
 			g := Grant{Credit: u, WorkerID: req.WorkerID, IssuedAt: req.IssuedAt}
 			var prior Grant
 			if old != nil {
@@ -85,8 +91,11 @@ func (s *Store) InstallGate(req SyncRequest, full bool) map[string]bool {
 }
 
 func (s *Store) managedWallet(tx *sql.Tx, uid string, now time.Time) (*proto.BudgetUsage, error) {
-	blocked := &proto.BudgetUsage{Unit: s.Unit}
 	gate := s.gate.Load()
+	blocked := &proto.BudgetUsage{Unit: s.Unit, Shared: true}
+	if gate != nil {
+		blocked.WalletID = gate.entryID
+	}
 	if gate == nil || now.Sub(gate.received) > GateTTL {
 		return blocked, nil
 	}
@@ -112,4 +121,12 @@ func (s *Store) managedWallet(tx *sql.Tx, uid string, now time.Time) (*proto.Bud
 	b.InDebt = b.Balance <= 0
 	b.CanSubmit = !disabled && !g.Disabled && g.Budget.Balance > 0 && b.Balance > 0
 	return &b, nil
+}
+
+// EntryID identifies the wallet even if its most recent snapshot has expired.
+func (s *Store) EntryID() string {
+	if gate := s.gate.Load(); gate != nil {
+		return gate.entryID
+	}
+	return ""
 }

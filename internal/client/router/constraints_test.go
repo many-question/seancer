@@ -74,6 +74,27 @@ func TestCallOrdering(t *testing.T) {
 	}
 }
 
+func TestWaveformLocality(t *testing.T) {
+	r, a, b := fixture(t)
+	b.price = 0
+	r.Config.Routing.Locality = config.Locality{AllowTransfer: true, MaxTransfer: 100}
+	a.files = []proto.File{{Path: "sim/tsk_old/raw", Type: "dir"}}
+	req := request()
+	req.Task.Inputs = map[string]proto.InputRef{"raw": {File: "aa:sim/tsk_old/raw"}}
+	p, err := r.Plan(t.Context(), req)
+	check(t, err, 0, "")
+	if p.Server != "aa" || p.Candidates[1].Excluded != "locality" {
+		t.Fatal(p)
+	}
+	req.Task.Inputs = nil
+	req.Task.Params = []byte(`{"live_task":"aa/tsk_old"}`)
+	p, err = r.Plan(t.Context(), req)
+	check(t, err, 0, "")
+	if p.Server != "aa" || string(p.Candidates[0].Tasks[""].Params) != `{"live_task":"tsk_old"}` {
+		t.Fatal(p)
+	}
+}
+
 func TestTransferConstraint(t *testing.T) {
 	r, a, b := fixture(t)
 	ctx := t.Context()
@@ -116,6 +137,7 @@ func TestPreSendFailure(t *testing.T) {
 	r, a, b := fixture(t)
 	r.Transport = dialFailure{strings.TrimPrefix(r.Config.Servers[0].URL, "http://")}
 	req := request()
+	r.Config.Routing.Affinity.Key = "label:campaign"
 	req.Task.Labels = map[string]string{"campaign": "dial"}
 	_, err := r.Run(t.Context(), req)
 	check(t, err, 0, "")

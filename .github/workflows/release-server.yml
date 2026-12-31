@@ -183,6 +183,14 @@ jobs:
                "$dir/adapters/${adapter}/"
             chmod 0755 "$dir/adapters/${adapter}/run.py"
           done
+          mkdir -p "$dir/adapters/post.waveform"
+          cp adapters/post.waveform/manifest.json \
+             adapters/post.waveform/run.py \
+             adapters/post.waveform/extract.py \
+             adapters/post.waveform/spectre261-waveform-sandbox.example \
+             adapters/post.waveform/README.md \
+             "$dir/adapters/post.waveform/"
+          chmod 0755 "$dir/adapters/post.waveform/run.py" "$dir/adapters/post.waveform/extract.py"
           mkdir -p "$dir/adapters/examples/sim.spectre"
           cp adapters/examples/sim.spectre/manifest.json \
              adapters/examples/sim.spectre/run.py \

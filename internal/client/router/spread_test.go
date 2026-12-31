@@ -179,6 +179,7 @@ func TestSpreadComponents(t *testing.T) {
 	for _, n := range []string{"task01", "task02"} {
 		req.Tasks[n] = proto.TaskRequest{Kind: "sim", Labels: map[string]string{"campaign": "lock"}}
 	}
+	r.Config.Routing.Affinity.Key = "label:campaign"
 	check(t, r.State.PutAffinity(ctx, "lock", state.Affinity{ServerName: "bb", InstanceID: "bb", ExpiresAt: time.Now().Add(time.Hour)}), 0, "")
 	p, err := r.Plan(ctx, req)
 	check(t, err, 0, "")
@@ -257,6 +258,7 @@ func TestSpreadRecovery(t *testing.T) {
 			defer db.Close()
 			exec := func(q string) { t.Helper(); _, e := db.Exec(q); check(t, e, 0, "") }
 			req := workflow(3)
+			r.Config.Routing.Affinity.Key = "label:campaign"
 			req.Tasks["task01"] = proto.TaskRequest{Kind: "sim", Labels: map[string]string{"campaign": "b-campaign"}, Params: json.RawMessage(`{"value":42}`)}
 			expected := "submit_unknown"
 			switch mode {

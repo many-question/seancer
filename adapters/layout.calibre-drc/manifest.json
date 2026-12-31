@@ -13,11 +13,14 @@
   "inputs": {"layout": "GDSII or OASIS file", "rule_file": "Single custom deck, only without pdk and if enabled"},
   "outputs": {"log": "layout.calibre-drc.log", "summary": "drc.sum", "rdb": "drc.db"},
   "env": {
-    "CALIBRE_BIN": "calibre",
+    "CALIBRE_BIN": "/usr/local/bin/calibre2025-sandbox",
     "CALIBRE_WORK_ROOT": "",
     "CALIBRE_PDKS_FILE": "/etc/seancer/calibre-pdks.json",
+    "CALIBRE_LAUNCHER_MODE": "sandbox",
     "CALIBRE_ALLOW_CUSTOM_RULE": "true"
   },
+  "catalog_exec": ["python3", "./run.py", "--catalog"],
+  "catalog_watch_env": "CALIBRE_PDKS_FILE",
   "exec": ["python3", "./run.py"],
   "params": {
     "type": "object",

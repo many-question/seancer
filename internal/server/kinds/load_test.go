@@ -80,3 +80,43 @@ func TestManifestEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveTaskRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	for _, bad := range []string{"", "param", "kind", "empty", "escape", "absolute", "fallback", "env", "token", "py.run"} {
+		spec := &LiveTaskRead{Param: "target", AllowedKinds: []string{"sim.spectre"}, Subpath: "raw", Env: "SEANCER_LIVE_RAW"}
+		m := map[string]any{"kind": "reader", "title": "Reader", "description": "Reader", "exec": []string{"reader"}, "modes": []string{"call"}, "live_task_read": spec}
+		switch bad {
+		case "param":
+			spec.Param = ""
+		case "kind":
+			spec.AllowedKinds = []string{"../bad"}
+		case "empty":
+			spec.AllowedKinds = nil
+		case "escape":
+			spec.Subpath = "raw/../other"
+		case "fallback":
+			spec.FallbackSubpath = "../bad"
+		case "absolute":
+			spec.Subpath = "/raw"
+		case "env":
+			spec.Env = "PATH"
+		case "token":
+			m["grant_task_token"] = true
+		case "py.run":
+			m["kind"] = bad
+		}
+		raw, _ := json.Marshal(m)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readManifest(path)
+		if (err != nil) != (bad != "") {
+			t.Fatal(bad, err)
+		}
+		wire, _ := json.Marshal(got.Kind)
+		if bytes.Contains(wire, []byte("SEANCER_LIVE")) {
+			t.Fatal(string(wire))
+		}
+	}
+}

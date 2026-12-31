@@ -92,6 +92,7 @@ type KindsResponse struct {
 }
 
 type Kind struct {
+	Catalog          json.RawMessage   `json:"catalog,omitempty"`
 	Kind             string            `json:"kind"`
 	Title            string            `json:"title"`
 	Description      string            `json:"description"`
@@ -127,6 +128,7 @@ type QuoteSnapshot struct {
 }
 
 type Quote struct {
+	PriceMultiplier float64 `json:"price_multiplier,omitempty"`
 	QuoteSnapshot
 	Kind        string    `json:"kind"`
 	KindVersion *string   `json:"kind_version,omitempty"`
@@ -137,6 +139,8 @@ type Quote struct {
 
 type UsageRequest struct{ Since *time.Time }
 type BudgetUsage struct {
+	Shared        bool      `json:"shared,omitempty"`
+	WalletID      string    `json:"wallet_id,omitempty"`
 	Unit          string    `json:"unit"`
 	Balance       float64   `json:"balance"`
 	PostedBalance float64   `json:"posted_balance"`

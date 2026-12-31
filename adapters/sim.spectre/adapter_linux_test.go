@@ -48,7 +48,11 @@ func install(t *testing.T) string {
 		if name == "manifest.json" {
 			var m map[string]any
 			must(t, json.Unmarshal(data, &m))
-			m["env"].(map[string]any)["SPECTRE_BIN"] = filepath.Join(dir, "testdata/mock_spectre.py")
+			env := m["env"].(map[string]any)
+			env["SPECTRE_BIN"] = filepath.Join(dir, "testdata/mock_spectre.py")
+			env["SPECTRE_PDKS_FILE"] = filepath.Join(dir, "catalog.json")
+			catalog := fmt.Sprintf(`{"demo_pdk":{"root":%q,"redact_prefixes":["/legacy/"],"default_corner":"tt","corners":{"tt":{"includes":[]}}}}`, dir)
+			must(t, os.WriteFile(env["SPECTRE_PDKS_FILE"].(string), []byte(catalog), 0600))
 			data, err = json.Marshal(m)
 			must(t, err)
 		}
@@ -66,7 +70,7 @@ func TestAdapter(t *testing.T) {
 }
 
 // Exercise both input representations and the real result downloader. Only the
-// licensed simulator binary is replaced.
+// licensed simulator and its launcher are replaced.
 func TestFetch(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Resources = []proto.HostResource{{Type: "tool", Name: "spectre", Version: "26.1"}}
@@ -112,7 +116,7 @@ func TestFetch(t *testing.T) {
 	must(t, os.Mkdir("tb", 0700))
 	must(t, os.Mkdir("models", 0700))
 	must(t, os.WriteFile("models/cell.scs", []byte("// bundled"), 0600))
-	must(t, os.WriteFile("tb/test.scs", []byte("// wait-for-test\nsimulator lang=spectre\ninclude \"../models/cell.scs\"\n"), 0600))
+	must(t, os.WriteFile("tb/test.scs", []byte("// wait-for-test print-paths\nsimulator lang=spectre\ninclude \"../models/cell.scs\"\n"), 0600))
 	must(t, os.WriteFile("test.spi", []byte("* spice\n"), 0600))
 	run := func(want int, args ...string) map[string]any {
 		t.Helper()
@@ -132,11 +136,11 @@ func TestFetch(t *testing.T) {
 		if tc.mode == "batch" {
 			want = 4 // queued or running
 		}
-		result := run(want, "run", "sim.spectre", "--mode", tc.mode, "--in", "netlist="+tc.input, "--set", "resources.max_runtime_s=60", "--wait", "0")
+		result := run(want, "run", "sim.spectre", "--mode", tc.mode, "--in", "netlist="+tc.input, "--set", "pdk=demo_pdk", "--set", "resources.max_runtime_s=60", "--wait", "0")
 		handle := result["handle"].(string)
 		work := filepath.Join(root, "users", uid, "home", "sim.spectre", strings.TrimPrefix(handle, "aa/"))
 		if tc.mode == "batch" {
-			// The mock simulator cannot finish until follow delivers its first diagnostic.
+			// The launcher cannot finish until follow delivers its first diagnostic.
 			reader, writer := io.Pipe()
 			go func() {
 				cli.Run(t.Context(), []string{"logs", handle, "--follow"}, writer, io.Discard, false, "test", "")
@@ -176,6 +180,9 @@ func TestFetch(t *testing.T) {
 		for _, file := range []string{"raw.tar.gz", "sim.spectre.log"} {
 			data, e := os.ReadFile(filepath.Join(tc.fetch, file))
 			must(t, e)
+			if tc.mode == "batch" && file == "sim.spectre.log" && (bytes.Count(data, []byte("Version 26.1")) != 1 || bytes.Count(data, []byte("[site]")) != 2 || bytes.Contains(data, []byte("private.scs")) || bytes.Contains(data, []byte("/legacy/"))) {
+				t.Fatal("unredacted or duplicated log")
+			}
 			if len(data) == 0 || file == "sim.spectre.log" && (!bytes.Contains(data, []byte("Version 26.1")) || !bytes.Contains(data, []byte("2 warnings"))) {
 				t.Fatal(file)
 			}

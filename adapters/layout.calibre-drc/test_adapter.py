@@ -35,6 +35,8 @@ class Adapter(unittest.TestCase):
         self.scratch.mkdir()
         self.site = self.root / "private"
         self.site.mkdir()
+        self.extra = self.root / "extra"
+        self.extra.mkdir()
         self.mock = self.root / "mock"
         self.mock.write_bytes((HERE / "testdata/mock_calibre.py").read_bytes().replace(b"\r\n", b"\n"))
         self.mock.chmod(0o700)
@@ -43,7 +45,7 @@ class Adapter(unittest.TestCase):
         self.input("rule_file", b"// custom\n")
         self.rule = {"file": "deck"}
         (self.site / "deck").write_bytes(DECK)
-        self.model = dict(root=str(self.site))
+        self.model = dict(root=str(self.site), extra_readonly_dirs=[str(self.extra)])
         self.model["drc"] = dict(default_rule="fixed", rules={"fixed": self.rule})
 
     def input(self, name, content):
@@ -60,7 +62,7 @@ class Adapter(unittest.TestCase):
         opts = dict(os.environ, SEANCER_INPUTS=json.dumps(self.inputs), MOCK_CASE=case,
                     CALIBRE_WORK_ROOT=str(self.scratch), MOCK_TRACE=str(calls), SEANCER_INPUT_REFS="{}",
                     CALIBRE_BIN=str(self.mock), CALIBRE_PDKS_FILE=str(config),
-                    CALIBRE_ALLOW_CUSTOM_RULE="true")
+                    CALIBRE_LAUNCHER_MODE="sandbox", CALIBRE_ALLOW_CUSTOM_RULE="true")
         opts.update(env or {})
         cmd = [sys.executable, str(HERE / "run.py")]
         if case == "hold":
@@ -109,7 +111,7 @@ class Adapter(unittest.TestCase):
     def test_private_workspace(self):
         del self.inputs["rule_file"]
         self.execute("hold", fail=True, pdk="example28")
-        for path in (self.root, self.site):
+        for path in (self.root, self.site, self.extra):
             msg = self.execute(fail=True, env={"CALIBRE_WORK_ROOT": str(path)}, pdk="example28")
             self.assertIn(b"overlaps", msg)
             self.assertFalse(self.calls)
@@ -150,6 +152,20 @@ class Adapter(unittest.TestCase):
         with self.assertRaises(run.Invalid):
             run.rewrite(b"#ENCRYPT\n", fields, False)
 
+    def test_catalog(self):
+        path = self.root / "catalog.json"
+        path.write_text(json.dumps({
+            "demo_pdk": {"root": "/private/models", "redact_prefixes": ["/private/"],
+                         "drc": {"default_rule": "cell", "rules": {
+                            "chip": {"file": "secret"}, "cell": {"source_added": "secret", "xcell": "secret"}}}},
+            "empty": {"drc": {"rules": {}}}, "other": {"root": "secret"}}))
+        for allowed in ("true", "false"):
+            env = dict(os.environ, CALIBRE_ALLOW_CUSTOM_RULE=allowed, CALIBRE_PDKS_FILE=str(path))
+            raw = subprocess.check_output([sys.executable, str(HERE / "run.py"), "--catalog"],
+                                          env=env, cwd=str(self.root))
+            self.assertEqual(json.loads(raw), {"custom_rule_allowed": allowed == "true", "pdks": {
+                "demo_pdk": {"default_rule": "cell", "rules": ["cell", "chip"]}}})
+
     def test_validation(self):
         for invalid in ({"top": ""}, {"top": "a\nb"}, {"top": "a b"}, {"top": '"'},
                         {"top": "$a"}, {"top": "a\\b"}, {"top": "[cmd]"}, {"top": "x"*257},
@@ -158,7 +174,7 @@ class Adapter(unittest.TestCase):
                         {"window": [1, 2, float("inf"), 3]}, {"window": [False, 2, 3, 4]},
                         {"window_clip": True}, {"window_clip": 1, "window": [0, 0, 1, 1]},
                         {"rule": "fixed"}, {"pdk": "../"}, {"rule": "a/b", "pdk": "example28"},
-                        {"define": "X"}, {"variable": 1}, {"extra_flag": True},
+                        {"define": "X"}, {"variable": 1}, {"loopback_netns": True},
                         {"save_rdb": "true"},
                         {"format": "raw"}):
             with self.subTest(params=invalid):
@@ -175,22 +191,25 @@ class Adapter(unittest.TestCase):
             self.rule["file"] = value
             self.execute(fail=True, pdk="example28")
         self.rule["file"] = "deck"
+        self.model["extra_readonly_dirs"] = ["relative"]
+        self.execute(fail=True, pdk="example28")
         del self.model["drc"]
         self.assertIn(b"does not configure", self.execute(fail=True, pdk="example28"))
 
     def test_redact_prefixes(self):
         del self.inputs["rule_file"]
-        echo = ('Site directory ' + str(self.site) + ' // INCLUDE "/home/legacy/rules/main" (/archive.v1+/rev/path), '
+        echo = ('// INCLUDE "/home/legacy/rules/main" (/archive.v1+/rev/path), '
                 './rules/local ../home/example /opt/tools/home/file /opt/bin/tool')
         self.model["redact_prefixes"] = ["/home/", "/home/legacy/", "/archive.v1+/"]
         self.execute(pdk="example28", env={"MOCK_LOG": echo})
         log = (self.work / run.LOG).read_text()
-        self.assertIn('Site directory [site] // INCLUDE "[site]" ([site]), ./rules/local ../home/example '
+        self.assertIn('// INCLUDE "[site]" ([site]), ./rules/local ../home/example '
                       '/opt/tools/home/file /opt/bin/tool', log)
         self.assertNotIn("legacy/rules", log)
+        self.assertIn("Site directory [site]", log)
         del self.model["redact_prefixes"]
         self.execute(pdk="example28", env={"MOCK_LOG": echo})
-        self.assertIn('Site directory [site] // INCLUDE "/home/legacy/rules/main"', (self.work / run.LOG).read_text())
+        self.assertIn(echo, (self.work / run.LOG).read_text())
         for invalid in (None, "/home/", [], [""], [1], ["relative"], ["/bad\n"], ["/bad\x7f"]):
             self.model["redact_prefixes"] = invalid
             self.assertIn(b"invalid redact_prefixes", self.execute(fail=True, pdk="example28"))
@@ -203,11 +222,14 @@ class Adapter(unittest.TestCase):
         self.assertEqual(result["summary"]["rule"], "fixed")
         self.assertEqual((self.site / "deck").read_bytes(), DECK)
         self.assertFalse((self.work / run.DECK).exists())
-        self.assertEqual(self.calls, [["-drc", "-hier", "-turbo", "2", run.DECK]])
+        prefix = ["--read-only", str(self.site), "--read-only", str(self.extra), "--loopback-netns", "--"]
+        self.assertEqual(self.calls, [prefix + ["-drc", "-hier", "-turbo", "2", run.DECK]])
+        self.execute(pdk="example28", rule="fixed", threads=2, env={"CALIBRE_LAUNCHER_MODE": "direct"})
+        self.assertTrue(all(not any(arg.startswith("--") for arg in call) for call in self.calls))
 
     def test_results(self):
         data = self.execute()
-        self.assertEqual(self.calls, [["-drc", "-hier", run.DECK]])
+        self.assertEqual(self.calls, [["--", "-drc", "-hier", run.DECK]])
         self.assertEqual(data["verdict"], "pass")
         self.assertIn("rdb", data["outputs"])
         data = self.execute("violations", save_rdb=False, hier=False)

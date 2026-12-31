@@ -191,6 +191,7 @@ func TestConstraints(t *testing.T) {
 	r, a, b := fixture(t)
 	ctx := t.Context()
 	req := request()
+	r.Config.Routing.Affinity.Key = "label:campaign"
 	req.Task.Labels = map[string]string{"campaign": "x"}
 	_, err := r.Run(ctx, req)
 	check(t, err, 0, "")
@@ -401,6 +402,7 @@ func TestRemoteInputs(t *testing.T) {
 func TestCampaignRace(t *testing.T) {
 	r, a, b := fixture(t)
 	ctx := t.Context()
+	r.Config.Routing.Affinity.Key = "label:campaign"
 	var count atomic.Int32
 	ready := make(chan struct{})
 	// Both callers must finish filtering before either can reserve the key.
@@ -443,6 +445,7 @@ func TestCampaignRejection(t *testing.T) {
 			r, a, _ := fixture(t)
 			r.Config.Retry.ConfirmRetries = 0
 			req := request()
+			r.Config.Routing.Affinity.Key = "label:campaign"
 			req.Task.Labels = map[string]string{"campaign": "key"}
 			a.submit = func([]byte, int) (int, any) { return reject(code, "") }
 			_, err := r.Run(t.Context(), req)
@@ -543,5 +546,55 @@ func TestWithdrawSkipsIndebtedServer(t *testing.T) {
 	check(t, err, 4, "")
 	if a.cancels != 0 || res.Handles[""] != "aa/tsk_q" {
 		t.Fatal("indebted queued task should not be withdrawn", a.cancels, res)
+	}
+}
+
+func TestOptInAffinity(t *testing.T) {
+	r, a, b := fixture(t)
+	req := request()
+	req.Task.Labels = map[string]string{"campaign": "group"}
+	_, err := r.Run(t.Context(), req)
+	check(t, err, 0, "")
+	b.price = 0
+	p, err := r.Plan(t.Context(), req)
+	check(t, err, 0, "")
+	if p.Server != "bb" || p.PinnedBy != nil {
+		t.Fatal(p)
+	}
+	b.price = 3
+	r.Config.Rules = []config.Rule{{Routing: config.RoutingPatch{Affinity: config.AffinityPatch{Key: new("label:campaign")}}}}
+	a.submit = func([]byte, int) (int, any) { return 201, success("tsk_second") }
+	_, err = r.Run(t.Context(), req)
+	check(t, err, 0, "")
+	b.price = 0
+	p, err = r.Plan(t.Context(), req)
+	check(t, err, 0, "")
+	if p.Server != "aa" || value(p.PinnedBy) != "affinity:group" {
+		t.Fatal(p)
+	}
+}
+
+func TestPlanMultipliers(t *testing.T) {
+	r, a, b := fixture(t)
+	a.info.Price.Multiplier = 8
+	b.info.Price.Multiplier = 2
+	a.quote = func(_ proto.QuoteRequest, i int) (int, any) {
+		return 201, proto.Quote{PriceMultiplier: []float64{4, 1}[i%2], QuoteSnapshot: proto.QuoteSnapshot{ID: fmt.Sprint(i), MaxTasks: 1, Price: proto.ComputePrice{Unit: a.unit, ComputePerMin: 1}}, StartNow: true}
+	}
+	for _, mode := range []proto.Mode{proto.Call, proto.Batch, proto.Service} {
+		req := request()
+		req.Task.Mode = mode
+		p, err := r.Plan(t.Context(), req)
+		check(t, err, 0, "")
+		if p.Candidates[1].PriceMultiplier != 2 || (mode == proto.Call && p.Candidates[0].PriceMultiplier != 8) || (mode != proto.Call && p.Candidates[0].PriceMultiplier >= 8) {
+			t.Fatal(p.Candidates)
+		}
+	}
+	req := workflow(2)
+	req.Route.Spread = false
+	p, err := r.Plan(t.Context(), req)
+	check(t, err, 0, "")
+	if p.Candidates[0].PriceMultiplier != 4 {
+		t.Fatal(p.Candidates[0])
 	}
 }

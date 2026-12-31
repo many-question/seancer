@@ -1,0 +1,44 @@
+{
+  "kind": "post.waveform",
+  "version": "1",
+  "title": "Waveform post-processing",
+  "description": "List, summarize or slice an existing waveform database or a live transient analysis.",
+  "modes": ["call", "batch"],
+  "requires_sandbox": false,
+  "grant_task_token": false,
+  "licenses": [],
+  "required_resources": [{"type": "tool", "name": "spectre", "version": "26.1"}],
+  "default_resources": {"cpu": 1, "memory_mb": 2048, "max_runtime_s": 120},
+  "inputs": {"raw": "Unpacked waveform directory or raw.tar.gz archive from sim.spectre"},
+  "live_task_read": {"param": "live_task", "allowed_kinds": ["sim.spectre"], "subpath": "raw", "fallback_subpath": "raw0", "env": "SEANCER_LIVE_TASK_RAW"},
+  "outputs": {"log": "Waveform extraction log", "data": "Extracted waveform CSV or NPZ file when op=slice"},
+  "env": {
+    "WAVEFORM_BIN": "/usr/local/bin/spectre261-waveform-sandbox",
+    "WAVEFORM_LAUNCHER_MODE": "sandbox",
+    "WAVEFORM_MAX_OUTPUT_MB": "50"
+  },
+  "exec": ["python3", "./run.py"],
+  "params": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["op"],
+    "properties": {
+      "op": {"type": "string", "enum": ["list", "summary", "slice"]},
+      "live_task": {"type": "string", "minLength": 1},
+      "analysis": {"type": "string", "minLength": 1},
+      "signals": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 64},
+      "pattern": {"type": "string"},
+      "x_min": {"type": "number"},
+      "x_max": {"type": "number"},
+      "mode": {"type": "string", "enum": ["raw", "uniform", "envelope"], "default": "envelope"},
+      "points": {"type": "integer", "minimum": 2, "maximum": 200000, "default": 2000},
+      "format": {"type": "string", "enum": ["csv", "npz"], "default": "npz"},
+      "max_output_mb": {"type": "number", "exclusiveMinimum": 0},
+      "iteration": {"type": "integer", "minimum": 1}
+    },
+    "allOf": [
+      {"if": {"properties": {"op": {"enum": ["summary", "slice"]}}}, "then": {"required": ["analysis"]}},
+      {"if": {"properties": {"op": {"const": "slice"}}}, "then": {"required": ["signals"]}}
+    ]
+  }
+}

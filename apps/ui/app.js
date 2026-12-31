@@ -526,8 +526,11 @@ function openTask(h) {
     }else if(tab==='outputs'){
       const outputs=Object.entries(t.result?.outputs||{})
       if(!outputs.length)content.append(empty(tr('noOutputs')))
-      for(const [k,p] of outputs)content.append(box('line card pad',box('grow',k,hint(p+' · '+bytes(d.outputs?.[k]?.size_bytes))),
-        button(tr('download'),()=>shell.download(path+'/outputs/'+enc(k),p.split('/').pop()))))
+      for(const [k,p] of outputs){
+        const file=d.outputs?.[k], dir=file?.type==='dir'
+        content.append(box('line card pad',box('grow',k,hint(p+' · '+(dir?tr('directory'):bytes(file?.size_bytes)))),
+          dir?null:button(tr('download'),()=>shell.download(path+'/outputs/'+enc(k),p.split('/').pop()))))
+      }
     }else{
       const log=el('pre','log')
       content.append(title(tr('tail',{n:prefs.tail}),button(follow?tr('stopFollow'):tr('follow'),()=>{follow=!follow;render()})),log)

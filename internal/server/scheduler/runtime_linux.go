@@ -221,8 +221,13 @@ func (a *Admission) launch(ctx context.Context, uid string, t proto.Task, unlock
 		}
 	}
 	var run backend.Run
+	env := m.EnvList()
+	if err == nil && m.LiveTaskRead != nil {
+		var live []string
+		live, err = a.liveEnv(ctx, uid, m.LiveTaskRead, t.Params)
+		env = append(env, live...)
+	}
 	if err == nil {
-		env := m.EnvList()
 		// Pinned inputs lose their filenames, and SEANCER_INPUTS points at
 		// the selected archive entry. Preserve both hints for external tools.
 		if m.AdapterDir != "" && len(t.Inputs) != 0 {
@@ -256,7 +261,7 @@ func (a *Admission) launch(ctx context.Context, uid string, t proto.Task, unlock
 	}
 	result := failure(proto.SystemError, "workspace or process startup failed")
 	if errors.Is(err, storage.InvalidInput) {
-		result = failure(proto.InvalidInput, "missing input or invalid archive")
+		result = failure(proto.InvalidInput, "missing or invalid input, live target or archive")
 	} else {
 		log.Printf("start %s: %v", t.ID, err)
 	}

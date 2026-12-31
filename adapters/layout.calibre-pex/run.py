@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Seancer Calibre 2025.2 PEX adapter. Runs in a fresh task workspace."""
 import io
 import json
@@ -88,6 +89,8 @@ def select(args, inputs, env):
     rule = section["rules"].get(name)
     require(rule is not None, "unknown rule: " + name)
     root = directory(site["root"])
+    extra = site.get("extra_readonly_dirs", [])
+    require(isinstance(extra, list), "invalid extra_readonly_dirs")
     prefixes = site.get("redact_prefixes", [])
     if "redact_prefixes" in site:
         require(isinstance(prefixes, list) and prefixes and
@@ -97,7 +100,9 @@ def select(args, inputs, env):
     for key in ("source_added", "xcell"):
         if key in rule:
             paths[key] = site_file(root, rule[key])
-    return paths, [root], prefixes
+    paths["loopback_netns"] = rule.get("loopback_netns", False)
+    require(type(paths["loopback_netns"]) is bool, "invalid loopback_netns")
+    return paths, [root] + [directory(d) for d in extra], prefixes
 
 
 def merge_source(source, added):
@@ -296,9 +301,18 @@ def rewrite(raw, fields, window, extract="rcc"):
     return out
 
 
-def commands(args, inputs, rule, env):
+def commands(args, inputs, rule, dirs, env):
+    mode = env["CALIBRE_LAUNCHER_MODE"]
+    require(mode in ("direct", "sandbox"), "invalid launcher mode")
     cmd = [env["CALIBRE_BIN"]]
-    turbo = ["-turbo", str(args["threads"])] if args["threads"] > 1 else []
+    parallel = args["threads"] > 1
+    if mode == "sandbox":
+        for path in dirs:
+            cmd.extend(["--read-only", str(path)])
+        if parallel or rule.get("loopback_netns"):
+            cmd.append("--loopback-netns")
+        cmd.append("--")
+    turbo = ["-turbo", str(args["threads"])] if parallel else []
     hcell = ["-hcell", "./_input/hcell"] if "hcell" in inputs else []
     xcell = ["-xcell", str(rule["xcell"])] if "xcell" in rule else []
     return [
@@ -393,7 +407,7 @@ def workdir(root, dirs):
     parent = parent.resolve()
     for path in [Path.cwd()] + dirs:
         require(parent != path and path not in parent.parents and parent not in path.parents,
-                "scratch root overlaps task or PDK directory")
+                "scratch root overlaps task or read-only directory")
     return Path(tempfile.mkdtemp(prefix="seancer-calibre-", dir=str(parent)))
 
 
@@ -419,6 +433,29 @@ def terminate(signum, frame):
     raise SystemExit(128 + signum)
 
 
+def catalog():
+    defaults = MANIFEST["env"]
+    path = os.environ.get("CALIBRE_PDKS_FILE", defaults["CALIBRE_PDKS_FILE"])
+    custom = os.environ.get("CALIBRE_ALLOW_CUSTOM_RULE", defaults["CALIBRE_ALLOW_CUSTOM_RULE"])
+    pdks = {}
+    with open(path, encoding="utf-8") as f:
+        sites = json.load(f)
+    for name, site in sites.items():
+        section = site.get("pex") or {}
+        rules = section.get("rules")
+        if not rules:
+            continue
+        require(isinstance(rules, dict) and all(re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", key)
+                                                 for key in [name, *rules]), "invalid catalog")
+        entry = {"rules": sorted(rules)}
+        default = section.get("default_rule")
+        if default:
+            require(default in rules, "invalid default_rule")
+            entry["default_rule"] = default
+        pdks[name] = entry
+    print(json.dumps(dict(custom_rule_allowed=custom.lower() == "true", pdks=pdks), sort_keys=True))
+
+
 def main():
     start = time.monotonic()
     args = parameters()
@@ -442,15 +479,14 @@ def main():
     summary["stages"] = []
     scratch = workdir(env.get("CALIBRE_WORK_ROOT"), dirs)
     try:
-        bin_paths = [env["CALIBRE_BIN"]] if os.path.isabs(env["CALIBRE_BIN"]) else []
-        private = log_pattern([scratch] + dirs + bin_paths + [env["CALIBRE_PDKS_FILE"]], prefixes)
+        private = log_pattern([scratch] + dirs + [env["CALIBRE_BIN"], env["CALIBRE_PDKS_FILE"]], prefixes)
         layout = stage(args, inputs, rule, scratch)
         deck = rewrite(rule["file"].read_bytes(), declarations(args, layout), "window" in args, args["extract"])
         with (scratch / DECK).open("xb") as f:
             f.write(deck)
         del deck
         with LOG.open("ab") as log:
-            for name, cmd in commands(args, inputs, rule, env):
+            for name, cmd in commands(args, inputs, rule, dirs, env):
                 started = time.monotonic()
                 code = launch(cmd, log, private, summary, name, scratch)
                 summary["stages"].append(dict(stage=name, exit_code=code,
@@ -470,7 +506,10 @@ def main():
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, terminate)
     try:
-        main()
+        if sys.argv[1:] == ["--catalog"]:
+            catalog()
+        else:
+            main()
     except Invalid as exc:
         sys.exit("layout.calibre-pex: " + str(exc))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RuntimeError, tarfile.TarError):

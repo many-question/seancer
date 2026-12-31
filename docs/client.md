@@ -170,7 +170,7 @@ tasks:
   - **Batch `start_now` aggregation rule**: Subtasks in the workflow that have no intra-batch `after` upstream dependencies are called **entry tasks**. A server is considered "able to start immediately" only when the quotes for **all entry tasks** on that server have `start_now == true`. Under `cheapest_available`, the client prefers the server among those "able to start immediately" with the lowest sum of per-minute compute unit rates (`compute_per_min`) across all subtasks; if no server can start immediately, it picks the server among all candidates with the lowest sum of `compute_per_min` (comparing the sum of unit rates, not estimated total cost).
   - **Atomic submission and quote refresh**: After selecting a server and uploading inputs, the client calls `POST /v1/tasks/batch` for a **single atomic submission**, sharing a single `--run-id` and a single top-level `request_id` across the entire batch so no partial submission state can occur. If the initial submission receives `409 quote_invalid`, the client re-quotes the invalidated (or all) subtasks on that server and re-ranks candidates before deciding the target server (excluding the server or failing once consecutive failures exceed the limit). If a network interruption leaves the outcome unknown, the client strictly enters the confirmation phase in §4.3, locking onto the original server and original `request_id`.
 - **No automatic withdrawal and rerouting**: In v1, workflow files (multi-task batch submissions) do not perform `start_grace` automatic withdrawal and rerouting; once a server is chosen, the workflow is submitted and waits in queue there.
-- **Opt-in cross-node spreading (`--spread` / `route.spread: true`)**: By default, a workflow file stays atomic on one server. For multi-task `batch` workflows containing independent components (at least 2 tasks, no explicit `--server`, and not using `priority`), pass `--spread` on `plan`/`run` or set top-level `route.spread: true` (subject to `routing.allow_override`). The client validates acyclicity upfront, groups tasks by undirected internal `@task` dependency edges and shared effective affinity keys (including default `label:campaign`), simulates per-node capacity pressure to assign components (merging components mapped to the same server into one `POST /v1/tasks/batch` and deduplicating shared local uploads per `(instance_id, user)`), freezes the plan under a single parent `run_id` lease before the first POST, and commits each accepted part atomically. Partial failures never auto-rollback; `run` returns `partial: true`, known `tasks` handles, `pending` task names, and `failed_server`, and re-running with the same `--run-id` skips accepted parts and replays any locked in-flight part verbatim (stopping permanently on terminal `409` idempotency conflicts).
+- **Opt-in cross-node spreading (`--spread` / `route.spread: true`)**: By default, a workflow file stays atomic on one server. For multi-task `batch` workflows containing independent components (at least 2 tasks, no explicit `--server`, and not using `priority`), pass `--spread` on `plan`/`run` or set top-level `route.spread: true` (subject to `routing.allow_override`). The client validates acyclicity upfront, groups tasks by undirected internal `@task` dependency edges and explicitly configured affinity keys (a shared `campaign` label alone does not force co-location), simulates per-node capacity pressure to assign components (merging components mapped to the same server into one `POST /v1/tasks/batch` and deduplicating shared local uploads per `(instance_id, user)`), freezes the plan under a single parent `run_id` lease before the first POST, and commits each accepted part atomically. Partial failures never auto-rollback; `run` returns `partial: true`, known `tasks` handles, `pending` task names, and `failed_server`, and re-running with the same `--run-id` skips accepted parts and replays any locked in-flight part verbatim (stopping permanently on terminal `409` idempotency conflicts).
 - Add a common label to tasks in a workflow (e.g., `labels: {campaign: ota-signoff-1}`) so they can be queried together with `seancer ls --label` or canceled and cleaned up together with `seancer purge --label`.
 - The output contains one §6.3 structure per task, keyed by task name.
 
@@ -281,7 +281,7 @@ Task kinds are defined independently by each server, with incompatible changes i
   - If multiple candidate servers pass and **all declare the same non-empty `version`**: proceed with normal placement and automatically populate that `kind_version`.
   - If candidate servers have multiple distinct `version` values, **some declare a `version` while others do not (mixed candidates)**, or multiple servers do not declare a `version` (mutually incompatible): the client **must not blindly interchange across servers**; the command exits with code `2`, lists each candidate server's version, and requires explicitly specifying `kind@<version>` or constraining servers via rules/`--server`.
 - During withdrawal rerouting and runtime-failure retries on another server, select only servers compatible with the original task's kind version (a server without a declared `version` is compatible only with itself), preserving the same `kind_version`.
-- `seancer kinds` lists each kind's version on every server; `seancer kind <kind>[@<version>]` displays specifications and examples grouped by version.
+- `seancer kinds` lists each kind's version on every server; `seancer kind <kind>[@<version>]` displays specifications, examples, and the optional per-server `catalog` (for example, logical PDKs, variants, and corners for `sim.spectre`, or applicable rules and custom-rule status for Calibre).
 
 **Data locality**
 - When a task's inputs, `after`, `parent`, or parameters reference content on server X, it can by default only be sent to X.
@@ -292,7 +292,7 @@ Task kinds are defined independently by each server, with incompatible changes i
 
 Optimization loops, comparative experiments, and similar scenarios require related tasks to run on the same server to keep tool versions and environments consistent.
 
-- **Affinity key**: Defaults to the value of the `campaign` label, configured via `routing.affinity.key`. The first task for a given key undergoes normal placement; subsequent tasks with the same key go to that same server, even if it has to queue.
+- **Affinity key**: Disabled by default (`routing.affinity.key = ""`; legacy `"none"` also disables affinity). To pin related tasks to the server selected for their first task, set `key = "label:campaign"` under `[routing.affinity]` or in a matching `[[rules]]` entry. Subsequent tasks with that key go to that same server, even if it has to queue.
 - **When the original server is unreachable**: Report an error rather than rerouting elsewhere. If you truly need to move, use a new `campaign` label.
 - **The first task decides the server**: Placement inspects only the first task's kind. If subsequent tasks in the same group require additional kinds, constrain that campaign to suitable servers using `servers.allow` in `[[rules]]`, or use a workflow file (§3.4).
 
@@ -315,6 +315,12 @@ Optimization loops, comparative experiments, and similar scenarios require relat
 - **Not automatically retried**: Failures with `retryable == false`, such as invalid input, simulation non-convergence, or exceeding resources. Switching servers will not fix these, so they should be handed back to the agent.
 
 ### 4.6 Placement Explanation
+
+Each `seancer plan` candidate may include `price_multiplier`: for a workflow or `--spread` placement this is the highest multiplier among that candidate's explicit quotes; `call` mode and older nodes fall back to the current node baseline multiplier when available. The quoted `compute_per_min` already includes the multiplier.
+
+`seancer usage` keeps per-server entries under `servers` and, when shared cluster wallets are present, adds a top-level `shared_wallets` summary grouped by `(wallet_id, user)` so shared balances are counted once rather than per node.
+
+`seancer result --fetch auto` and `--fetch all` skip directory outputs (such as `raw_dir` from `sim.spectre` with `raw_mode=dir`) while preserving their `ref` for downstream same-server consumers such as `post.waveform@1`; explicitly requesting a directory key fails before downloading any file. Directory outputs referenced as inputs are pinned to their originating server.
 
 Inspect optional `budget.balance` from `seancer usage` to check available compute credits on each node. When non-positive, `plan` and `run` (including `call` and `--spread`) exclude that candidate with `over_limit`. Already-submitted tasks stay queued on their original node and are never migrated or killed due to debt; check `next_refill_at` and `refill_amount` to estimate recovery (negative balances may require multiple refill periods).
 
@@ -404,7 +410,7 @@ allow_transfer = false
 max_transfer = "2GiB"
 
 [routing.affinity]
-key = "label:campaign"        # "none" disables affinity
+key = ""                      # Empty or "none" disables affinity; set "label:campaign" to opt in
 ttl = "7d"                    # Retention period for affinity records
 
 [retry]

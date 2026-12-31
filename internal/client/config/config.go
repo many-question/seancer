@@ -146,7 +146,7 @@ func (e Effective) validate() error {
 	if r.QuoteTimeout <= 0 || r.Affinity.TTL <= 0 || r.StartGrace < 0 {
 		return errors.New("invalid routing duration")
 	}
-	if k := r.Affinity.Key; k != "none" && (!strings.HasPrefix(k, "label:") || len(k) == 6) {
+	if k := r.Affinity.Key; k != "" && k != "none" && (!strings.HasPrefix(k, "label:") || len(k) == 6) {
 		return errors.New("invalid routing.affinity.key")
 	}
 	if e.Retry.ConfirmRetries < 0 || e.Retry.MaxAttempts < 1 {
@@ -233,7 +233,7 @@ func load(file string) (Config, error) {
 		Client: Client{Duration(10 * time.Second), proto.MiB, filepath.Join(state, "seancer")},
 		Pack:   Pack{AbsolutePaths: "error"},
 		Routing: Routing{Strategy: "cheapest_available", QuoteTimeout: Duration(3 * time.Second), StartGrace: Duration(30 * time.Second), AllowOverride: true,
-			Locality: Locality{MaxTransfer: 2 * proto.GiB}, Affinity: Affinity{Key: "label:campaign", TTL: Duration(7 * 24 * time.Hour)}},
+			Locality: Locality{MaxTransfer: 2 * proto.GiB}, Affinity: Affinity{TTL: Duration(7 * 24 * time.Hour)}},
 		Retry: Retry{2, 2, true},
 	}}
 	if err := configutil.Load(file, &c, true); err != nil && !errors.Is(err, os.ErrNotExist) {

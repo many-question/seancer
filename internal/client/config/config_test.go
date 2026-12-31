@@ -33,7 +33,7 @@ func write(t *testing.T, name, data string) {
 func TestLayers(t *testing.T) {
 	dir := setup(t)
 	c, err := Load()
-	if err != nil || c.Client.DefaultWait != Duration(10*time.Second) || c.Client.AutoFetch != proto.MiB || c.Routing.Locality.MaxTransfer != 2*proto.GiB || c.Routing.Affinity.Key != "label:campaign" || c.Routing.Affinity.TTL != Duration(7*24*time.Hour) || c.Retry.MaxAttempts != 2 {
+	if err != nil || c.Client.DefaultWait != Duration(10*time.Second) || c.Client.AutoFetch != proto.MiB || c.Routing.Locality.MaxTransfer != 2*proto.GiB || c.Routing.Affinity.Key != "" || c.Routing.Affinity.TTL != Duration(7*24*time.Hour) || c.Retry.MaxAttempts != 2 {
 		t.Fatal(c, err)
 	}
 	write(t, "user.toml", `

@@ -74,24 +74,28 @@ func (c *command) fetch(ctx context.Context, r remote, t proto.Task, outputs map
 		dir = "."
 	}
 	names := strings.Split(strings.Join(c.flags["fetch"], ","), ",")
+	files := map[string]proto.File{}
+	limit := int64(-1)
+	if mode == "auto" {
+		limit = int64(c.Config.Client.AutoFetch)
+	}
+	if len(outputs) > 0 {
+		list, err := pack.List(ctx, r.Client, strings.TrimSuffix(t.Dir, "/"))
+		if err != nil {
+			return err
+		}
+		for _, f := range list {
+			files[f.Path] = f
+		}
+	}
 	if mode != "auto" && mode != "all" {
 		for _, k := range names {
 			if outputs[k] == nil {
 				return invalid("unknown output " + k)
 			}
-		}
-	}
-	var sizes map[string]int64
-	limit := int64(-1)
-	if mode == "auto" && len(outputs) > 0 {
-		limit = int64(c.Config.Client.AutoFetch)
-		list, err := pack.List(ctx, r.Client, strings.TrimSuffix(t.Dir, "/"))
-		if err != nil {
-			return err
-		}
-		sizes = map[string]int64{}
-		for _, f := range list {
-			sizes[f.Path] = f.SizeBytes
+			if files[t.Result.Outputs[k]].Type == "dir" {
+				return invalid("output " + k + " is a directory, use its ref as a same-server input")
+			}
 		}
 	}
 	used := map[string]string{}
@@ -100,7 +104,12 @@ func (c *command) fetch(ctx context.Context, r remote, t proto.Task, outputs map
 			continue
 		}
 		p := t.Result.Outputs[k]
-		if size, ok := sizes[p]; ok && size > limit {
+		f := files[p]
+		if f.Type == "dir" {
+			out["skipped"] = "directory"
+			continue
+		}
+		if limit >= 0 && f.SizeBytes > limit {
 			continue
 		}
 		base := path.Base(p)

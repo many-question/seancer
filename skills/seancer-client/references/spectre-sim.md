@@ -2,24 +2,30 @@
 
 This document strictly matches the server-side `sim.spectre` (version `1`, requiring node resource `tool: spectre@26.1`) manifest and adapter implementation. Both `batch` and `call` modes are supported (`service` is unsupported because it holds a `spectre` license). Default resource requests are `cpu = 2`, `memory_mb = 4096`, and `max_runtime_s = 300`, and the required input is `netlist`.
 
-## 1. Parameter Quick Reference and Combination Constraints (All 12 Fields)
+## 1. Parameter Quick Reference and Combination Constraints
 
-`params` enforces `additionalProperties: false` and accepts only the following 12 fields:
+`params` enforces `additionalProperties: false` and accepts the following fields:
 
 | Parameter | Type / Allowed Values | Default | Validation Rules & Behavior |
 |---|---|---|---|
-| `pdk` | string (`[A-Za-z0-9_.-]{1,128}`) | None (optional) | Server-side logical process name (e.g., site-configured `example180`, `example28`; verify actual names with `seancer servers`). Omit to run self-contained netlists without loading site models |
-| `variant` | string (`[A-Za-z0-9_.-]{1,128}`) | Per PDK config | **Requires `pdk`**. Only valid for multi-variant processes (e.g., different voltage/device subsets); passing `variant` to a flat process with no variants returns an error |
-| `corner` | string (`[A-Za-z0-9_.-]{1,128}`) | Per PDK (typically `tt`) | **Requires `pdk`**. Logical process corner name (e.g., `tt`, `ss`, `ff`, `sf`, `fs`) |
+| `pdk` | string (`[A-Za-z0-9_.-]{1,128}`) | None (optional) | Server-side logical process name (check `seancer kind sim.spectre` for each node's `catalog.pdks`). Omit to run self-contained netlists without loading site models |
+| `variant` | string (`[A-Za-z0-9_.-]{1,128}`) | Per PDK config | **Requires `pdk`**. Only valid for multi-variant processes; passing `variant` to a flat process with no variants returns an error |
+| `corner` | string (`[A-Za-z0-9_.-]{1,128}`) | Per PDK (typically `tt`) | **Requires `pdk`**. Logical process corner name (e.g., `tt`, `ss`, `ff`, `sf`, `fs`, or site statistical corners `mc`/`mismatch`) |
 | `temp` | number (finite float/int) | None (netlist/Spectre default) | Simulation temperature in Celsius (`°C`), injected by the wrapper netlist as `seancer_temp options temp=<temp>` |
-| `engine` | `"classic"` \| `"aps"` \| `"spectrex"` | `"classic"` | Solver engine: `classic`, `aps` (`+aps`), or Spectre X (`+preset=<preset>`) |
+| `engine` | `"classic"` \| `"aps"` \| `"aps++"` \| `"spectrex"` | `"classic"` | Solver engine: `classic`, `aps` (`+aps`), `aps++` (`++aps`), or Spectre X (`+preset=<preset>`) |
+| `postlayout` | `"default"` \| `"hpa"` \| `"upa"` \| `"legacy"` \| `"legacy_rf"` | None | **Allowed only with `aps` or `aps++`**; emits `+postlayout` (for `"default"`) or `+postlayout=<mode>` |
+| `rcnet_fmax` | positive finite number (GHz) | None | **Requires `postlayout`**; emits `+rcnet_fmax=<value>` |
 | `preset` | `"cx"` \| `"ax"` \| `"mx"` \| `"lx"` \| `"vx"` | `"cx"` under `spectrex` | **Allowed only when `engine = "spectrex"` is explicitly specified**; passing `preset` with any other engine is rejected |
-| `threads` | integer (`1..64`) | None (single-threaded) | **`classic` allows only omitting `threads` or setting `1`**; under `aps` and `spectrex`, passes `+mt=<threads>` (set `resources.cpu >= threads` to match) |
-| `errpreset` | `"liberal"` \| `"moderate"` \| `"conservative"` | None | Applies only to `classic` (sets default `tran` accuracy) and `aps` (`+aps=<errpreset>`); **forbidden when `engine = "spectrex"`** |
+| `postlpreset` | `"cx"` \| `"ax"` \| `"mx"` \| `"lx"` \| `"vx"` | None | **Allowed only when `engine = "spectrex"`**; emits `+postlpreset=<value>` |
+| `threads` | integer (`1..64`) | None (single-threaded) | **`classic` allows only omitting `threads` or setting `1`**; under `aps`, `aps++`, and `spectrex`, passes `+mt=<threads>` (set `resources.cpu >= threads` to match) |
+| `errpreset` | `"liberal"` \| `"moderate"` \| `"conservative"` | None | Applies only to `classic` (sets default `tran` accuracy), `aps` (`+aps=<errpreset>`), and `aps++` (`++aps=<errpreset>`); **forbidden when `engine = "spectrex"`** |
 | `format` | `"psfxl"` \| `"psfascii"` \| `"psfbin"` \| `"nutbin"` \| `"nutascii"` \| `"sst2"` | `"psfxl"` | Waveform output format (`-format <format>`) |
 | `entry` | string (relative path, no `..` or `\`) | Auto-inferred | **Allowed only when `netlist` is a directory or archive**; passing `entry` for a single-file input returns an error |
 | `vars` | object `{identifier: number \| string}` | `{}` | Injects top-level `parameters <k>=<v>`. Keys match `^[A-Za-z_][A-Za-z0-9_]*$`; values must be finite numbers, numeric literals with optional unit suffixes (e.g., `"1.8"`, `"500n"`, `"-3e-3"`), or simple identifiers—**arithmetic expressions are not supported** |
-| `save_raw` | boolean | `true` | When `true` and exit is clean (or recovered after teardown SIGSEGV), packs non-empty waveforms into `raw.tar.gz` (`outputs.raw_archive`); set `false` to discard waveforms and save quota and archiving time |
+| `raw_mode` | `"archive"` \| `"dir"` \| `"none"` | `"archive"` | Waveform retention: `"archive"` packs `raw.tar.gz` (`outputs.raw_archive`); `"dir"` leaves `raw/` unpacked on server SSD (`outputs.raw_dir`) for zero-copy `post.waveform@1` reads; `"none"` discards waveforms |
+| `save_raw` | boolean | `true` | Legacy shorthand (`true` -> `"archive"`, `false` -> `"none"`); rejected if conflicting with an explicit `raw_mode` |
+| `flushtime` / `flushpoints` | positive finite number (s) / positive integer | None | Transient flush defaults written via `+paramdefault` (`tran flushtime` / `tran flushpoints`) so running `tran` simulations are immediately readable by `post.waveform@1` |
+| `checkpoint` / `ckptclock_s` | boolean / integer (`>= 1`) | `false` / None | `checkpoint=true` enables `+checkpoint -savestate` (and optional `ckptclock_s` interval); publishes latest `outputs.checkpoint`. Resume by passing the same netlist with `--in checkpoint=<server>:sim.spectre/<tsk>/checkpoint.ckpt` |
 
 - **`call` Mode Runtime Limit Note**: `sim.spectre@1` sets `default_resources.max_runtime_s` to `300`, whereas server-side `call` mode caps are typically `60` seconds (and MCP `mcp.max_wait` defaults to `30` seconds). When using `--mode call` for sub-minute operating-point/DC queries, explicitly lower `--set resources.max_runtime_s=60` (`<= 30` under MCP). Use the default `batch` mode for any longer simulation.
 
@@ -149,4 +155,22 @@ When only diagnostics are needed, pass `--set save_raw=false` (this drops `raw` 
 | `Spectre X uses preset instead of errpreset` / `preset requires spectrex` | `errpreset` passed under `spectrex` (use `preset=cx\|ax\|mx\|lx\|vx` instead), or `preset` passed without setting `engine=spectrex` |
 | `set entry to select one netlist in the bundle` / `entry requires a directory or archive` | Directory/archive root has multiple netlists with no unique `top.scs`/`tb.scs` (add `--set entry=...`), or `entry` was passed for a single-file netlist |
 | `422 unsupported` (`max_runtime_s` exceeded) or MCP `exit_code: 2` | `--mode call` left the default `300s` runtime cap unchanged; switch to `--mode batch`, or set `--set resources.max_runtime_s=60` (`<= 30` under MCP) explicitly |
-| `run_failed` (`Spectre exited with status ...`) | Netlist syntax, device name, or convergence error; run `seancer logs <handle> --tail 120` to inspect specific `ERROR (SFE-...)` lines (note that logs may include internal site paths—sanitize before sharing externally) |
+| `run_failed` (`Spectre exited with status ...`) | Netlist syntax, device name, or convergence error; run `seancer logs <handle> --tail 120` to inspect specific `ERROR (SFE-...)` lines (site PDK path prefixes are redacted to `[site]`) |
+
+---
+
+## 7. Server-Side Waveform Extraction and Live Transient Inspection (`post.waveform@1`)
+
+For large simulations, run `sim.spectre@1` with `--set raw_mode=dir` (and optional `--set flushtime=2` for early live reads) so raw waveforms stay unpacked on server SSD. Then run declarative `post.waveform@1` (`op`: `list`, `summary`, or `slice`; `mode`: `raw`, `uniform`, or `envelope`; `format`: `csv` or `npz`) on the same server without downloading multi-GB raw databases:
+
+```bash
+# 1. Inspect a running transient simulation live (v1 live_task supports tran analyses only; retry when ready=false)
+seancer run post.waveform@1 --mode call --set live_task=node/tsk_example --set op=list
+seancer run post.waveform@1 --mode call --set live_task=node/tsk_example --set op=summary --set analysis=tran
+
+# 2. Extract terminal waveforms from any Spectre analysis (dcOp, dc, ac, stb, tran, mc) via raw_dir or raw_archive
+seancer run post.waveform@1 --mode call --in raw=node:sim.spectre/tsk_example/raw \
+  --set op=slice --set analysis=tran --set 'signals=["out"]' --set mode=envelope --set points=2000 --set format=npz
+```
+
+Use exact analysis names if a short prefix is ambiguous, select `iteration=1` (1-based) for a single Monte Carlo / parametric curve or `format=npz` for all curves, and narrow `[x_min, x_max]` or use `envelope`/`uniform` before raising `max_output_mb`.

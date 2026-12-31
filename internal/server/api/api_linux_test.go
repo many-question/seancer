@@ -63,6 +63,7 @@ func setupConfig(t *testing.T, interval time.Duration, c config.Config, sample f
 	must(t, err)
 	reg, err := kinds.New("basic", nil)
 	must(t, err)
+	must(t, reg.Load(c.Kinds.Dirs, false, ""))
 	c.Limits.Upload = 20
 	admission := scheduler.New(c, db, files, reg, nil)
 	admission.QuotaInterval = interval
@@ -504,19 +505,22 @@ func TestTieredPricing(t *testing.T) {
 	}
 	info(1)
 	const spec = `"kind":"echo","resources":{"cpu":%d,"memory_mb":128,"max_runtime_s":30}`
-	quote := func(cpu, count int, want float64) proto.Quote {
+	quote := func(cpu, count int, want, mult float64) proto.Quote {
 		t.Helper()
 		var q proto.Quote
 		raw := fmt.Sprintf(`{`+spec+`,"count":%d}`, cpu, count)
 		must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "quotes", raw, 201)), &q))
+		if q.PriceMultiplier != mult {
+			t.Fatalf("got multiplier %g want %g", q.PriceMultiplier, mult)
+		}
 		if q.Price.ComputePerMin != want {
 			t.Fatalf("cpu=%d count=%d: got %g want %g", cpu, count, q.Price.ComputePerMin, want)
 		}
 		return q
 	}
-	quote(8, 1, 1.800002)
-	quote(13, 1, 5.600006)
-	q := quote(2, 4, .6)
+	quote(8, 1, 1.800002, 2)
+	quote(13, 1, 5.600006, 4)
+	q := quote(2, 4, .6, 2)
 	checkLedger := func(task proto.Task, want float64) {
 		t.Helper()
 		var rate, seconds, cost float64
@@ -563,5 +567,34 @@ func TestTieredPricing(t *testing.T) {
 	must(t, json.Unmarshal([]byte(f.request(f.a, "POST", "tasks/batch", body, 201)), &batch))
 	if batch.Tasks["a"].Quote.Price.ComputePerMin != .6 || batch.Tasks["b"].Quote.Price.ComputePerMin != 1.400001 {
 		t.Fatal(batch)
+	}
+}
+
+func TestKindCatalog(t *testing.T) {
+	dir := t.TempDir()
+	manifest := `kind="demo"
+title="Demo"
+description="Test"
+exec=["true"]
+modes=["batch"]
+catalog_exec=["/bin/cat","source"]
+catalog_watch_env="WATCH"
+env={WATCH="source"}
+`
+	must(t, os.WriteFile(filepath.Join(dir, "manifest.toml"), []byte(manifest), 0600))
+	cfg := config.Defaults()
+	cfg.Kinds.Dirs = []string{dir}
+	f := setupConfig(t, 0, cfg, nil)
+	for _, raw := range []string{"", `{"pdks":{}}`, `[]`, `{"pdks":{"demo_pdk":{}}}`} {
+		if raw != "" {
+			must(t, os.WriteFile(filepath.Join(dir, "source"), []byte(raw), 0600))
+		}
+		for _, path := range []string{"kinds", "kinds/demo"} {
+			response := f.request(f.a, "GET", path, "", 200)
+			want := strings.HasPrefix(raw, "{")
+			if strings.Contains(response, `"catalog"`) != want || want && !strings.Contains(response, raw) || strings.Contains(response, "WATCH") || strings.Contains(response, "catalog_exec") {
+				t.Fatal(response)
+			}
+		}
 	}
 }

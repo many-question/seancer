@@ -119,7 +119,7 @@ type pair struct {
 }
 
 func (p pair) use(addr, key string) {
-	p.write(server("aa", addr, key) + server("bb", p.bb.url, p.bb.key))
+	p.write("[routing.affinity]\nkey='label:campaign'\n" + server("aa", addr, key) + server("bb", p.bb.url, p.bb.key))
 }
 func (p pair) proxy(handler func(http.ResponseWriter, *http.Request, http.Handler)) {
 	target, e := url.Parse(p.aa.url)

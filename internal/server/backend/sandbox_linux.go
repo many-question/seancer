@@ -42,6 +42,15 @@ func probeMount(bwrap string) error {
 	return isolate(Spec{Dir: work, RunFile: filepath.Join(dir, "run"), Bwrap: bwrap}, true)
 }
 
+func remapLiveEnv(env []string, base string) {
+	for i, kv := range env {
+		key, path, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(key, "SEANCER_LIVE_") && strings.HasPrefix(path, base+"/") {
+			env[i] = key + "=" + home + strings.TrimPrefix(path, base)
+		}
+	}
+}
+
 func isolate(s Spec, probe bool) error {
 	j := jail{Probe: probe}
 	for _, path := range []string{
@@ -54,6 +63,7 @@ func isolate(s Spec, probe bool) error {
 		}
 	}
 	base := filepath.Dir(filepath.Dir(s.Dir))
+	remapLiveEnv(s.Env, base)
 	j.Work = filepath.Join(home, filepath.Base(filepath.Dir(s.Dir)), filepath.Base(s.Dir))
 	j.Mounts = append(j.Mounts, bind{base, home, false}, bind{s.Dir, j.Work, true})
 	for k, path := range s.Inputs {

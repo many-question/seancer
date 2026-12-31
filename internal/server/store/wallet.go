@@ -57,6 +57,7 @@ func (s *Store) wallet(tx *sql.Tx, uid string, now time.Time, live bool) (wallet
 			return w, err
 		}
 		if s.relays != nil {
+			w.Shared, w.WalletID = true, s.InstanceID
 			var remote int64
 			if err := tx.QueryRow(`SELECT coalesce(sum(running_u),0) FROM cluster_costs JOIN cluster_sources USING(instance_id)
  WHERE user_id=? AND relay_name IS NOT NULL`, uid).Scan(&remote); err != nil {

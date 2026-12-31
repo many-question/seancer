@@ -156,7 +156,7 @@ func (a *Admission) Batch(ctx context.Context, uid string, raw []byte) (proto.Ba
 				return err
 			}
 			for _, v := range items {
-				if _, _, err := relations(tx, uid, v.req, local); err != nil {
+				if _, _, err := a.relations(tx, uid, v.req, local); err != nil {
 					return childError(v.name, err)
 				}
 			}
@@ -222,7 +222,7 @@ func (a *Admission) commitBatch(ctx context.Context, p *storage.PinStage, k requ
 		now = store.Now()
 		for i := range items {
 			v := &items[i]
-			deps, labels, err := relations(tx, uid, v.req, local)
+			deps, labels, err := a.relations(tx, uid, v.req, local)
 			if err != nil {
 				return childError(v.name, err)
 			}

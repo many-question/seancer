@@ -169,6 +169,7 @@ func TestRetry(t *testing.T) {
 			case "parent":
 				req.Task.Parent = new("aa/tsk_parent")
 			case "campaign":
+				r.Config.Routing.Affinity.Key = "label:campaign"
 				req.Task.Labels = map[string]string{"campaign": "same"}
 			case "missing_digest":
 				req.Task.Inputs["in"] = proto.InputRef{File: "aa:sim/tsk_old/out"}

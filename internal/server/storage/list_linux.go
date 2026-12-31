@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -63,6 +64,21 @@ func (s *Files) List(ctx context.Context, uid, dir, after string) (proto.ListFil
 		if !fi.IsDir() {
 			return out, fs.ErrNotExist
 		}
+		// Only declared output directories are addressable as a single input.
+		dirs := map[string]bool{}
+		if strings.Count(rel, "/") == 1 {
+			var raw string
+			if err := s.db.ReadDB().QueryRowContext(ctx, "SELECT coalesce(result_json,'{}') FROM tasks WHERE user_id=? AND task_id=?", uid, strings.Split(rel, "/")[1]).Scan(&raw); err != nil {
+				return out, err
+			}
+			var result struct{ Outputs map[string]string }
+			if err := json.Unmarshal([]byte(raw), &result); err != nil {
+				return out, err
+			}
+			for _, p := range result.Outputs {
+				dirs[p] = true
+			}
+		}
 		// Depth-first walk order differs from byte order (a/x and a.txt).
 		// Keep only the smallest page and one lookahead between batches.
 		trim := func() {
@@ -78,7 +94,7 @@ func (s *Files) List(ctx context.Context, uid, dir, after string) (proto.ListFil
 			if err = ctx.Err(); err != nil {
 				return err
 			}
-			if e.IsDir() || p <= after || !e.Type().IsRegular() || !valid(p) {
+			if p <= after || !(e.Type().IsRegular() || e.IsDir() && dirs[p]) || !valid(p) {
 				return nil
 			}
 			if len(out.Items) == 2*page {
@@ -88,7 +104,12 @@ func (s *Files) List(ctx context.Context, uid, dir, after string) (proto.ListFil
 			if err != nil {
 				return err
 			}
-			out.Items = append(out.Items, proto.File{Path: p, SizeBytes: info.Size(), ModifiedAt: info.ModTime().UTC()})
+			f := proto.File{Path: p, SizeBytes: info.Size(), ModifiedAt: info.ModTime().UTC()}
+			if e.IsDir() {
+				f.Type = "dir"
+				f.SizeBytes = 0
+			}
+			out.Items = append(out.Items, f)
 			return nil
 		})
 		if err != nil {

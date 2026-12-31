@@ -209,3 +209,11 @@ func TestWorkerFailureClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestRemapLiveEnv(t *testing.T) {
+	env := []string{"SEANCER_LIVE_RAW=/base/sim/tsk_id/raw0", "SEANCER_LIVE_RAW_STATE=running", "OTHER=/base/sim", "SEANCER_LIVE_ALT=/base2/raw"}
+	remapLiveEnv(env, "/base")
+	if env[0] != "SEANCER_LIVE_RAW=/home/task/sim/tsk_id/raw0" || env[1] != "SEANCER_LIVE_RAW_STATE=running" || env[2] != "OTHER=/base/sim" || env[3] != "SEANCER_LIVE_ALT=/base2/raw" {
+		t.Fatal(env)
+	}
+}

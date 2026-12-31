@@ -139,6 +139,7 @@ Lists the task kinds provided by the server. Only four fields in a kind specific
 | `inputs`, `outputs` | No | `{name: description}` |
 | `params` | No | Parameter documentation; may be a JSON Schema or prose text |
 | `examples` | No | `[{title, task}]`, directly submittable task specifications |
+| `catalog` | No | Optional server-computed JSON object listing public logical choices (such as PDKs, variants, corners, or rule names), never exposing host paths or secrets |
 
 `GET /v1/kinds` returns `{"items": [...]}` (items may omit `examples`); `GET /v1/kinds/{kind}` returns the complete single kind specification object directly.
 
@@ -177,6 +178,7 @@ Lists the task kinds provided by the server. Only four fields in a kind specific
 | `max_tasks` | Yes | Maximum number of tasks this quote may be used for, not exceeding `count` from the request |
 | `price` | Yes | `compute_per_min`: compute price per minute. Quotes cover compute only; storage is priced uniformly per `info.price` |
 | `start_now` | Yes | Whether the task could start immediately based on the server's state at this moment. This is a snapshot only, not a guarantee |
+| `price_multiplier` | No | Present when load-tiered pricing is configured; reports the projected load multiplier applied to `price.compute_per_min` |
 
 **Quote Rules**
 
@@ -205,6 +207,7 @@ Returns the current user's usage on this server: storage occupancy, accumulated 
 }
 ```
 
+- In `budget`, shared cluster wallets additionally report `shared: true` and `wallet_id` (the entry gateway's `instance_id`) across both the entry and managed downstream workers so clients can identify the shared balance.
 - In `storage`, `data_bytes` and `tasks_bytes` count currently visible files in `data/` and task directories, respectively; `used_bytes` includes `data_bytes`, `tasks_bytes`, plus underlying input data that has been logically deleted or overwritten but remains pinned by non-terminal tasks (§4.2), so `used_bytes >= data_bytes + tasks_bytes`.
 - `cost` accumulates by default from the start of the current accounting period, whose cadence is determined by the server. A custom start timestamp can be specified with `?since=<time>`.
 - In `tasks`, `queued` and `running` are counted by state. `service` is the number of `service`-mode tasks, which is already included in `running`.
@@ -237,7 +240,7 @@ Listing response:
 - **Overwrite and deletion**: Once deleted, a path becomes invisible immediately. Overwriting or deleting files in `data/`, or deleting files in finished task directories, does not affect non-terminal tasks that have already pinned those inputs; however, the underlying data pinned by non-terminal tasks is retained and continues to count toward storage quota and storage cost until all referencing non-terminal tasks finish (§4.2, §4.3).
 - **Skipping unchanged files**: Clients may compare `sha256` from the file listing and skip uploading if the content matches.
 - **Range downloads**: Downloads support the `Range` request header, including suffix forms like `bytes=-N` for reading log tails or slices of large files.
-- **Directories**: Only individual files can be downloaded. To fetch an entire directory, list its files first and download them one by one.
+- **Directories**: Only individual files can be downloaded. Task directory listings may include declared output directories with `"type": "dir"` (which cannot be downloaded with `GET /v1/files/{path}`, but may be referenced as same-server task inputs). To fetch an entire directory, list its files first and download them one by one.
 
 ## 4. Tasks
 

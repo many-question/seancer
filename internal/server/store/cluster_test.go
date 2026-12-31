@@ -163,7 +163,11 @@ func TestManagedRecoveryAndGate(t *testing.T) {
 	can(true)
 	req.IssuedAt = req.IssuedAt.Add(time.Second)
 	req.Unit = "other"
+	req.EntryID = ""
 	s.InstallGate(req, true)
+	if s.EntryID() != "entry" {
+		t.Fatal("lost entry ID on unit mismatch")
+	}
 	can(false)
 	if s.AdjustCredit(ctx, "alice", "add", 1) == nil || s.UpdateBudget(ctx, "alice", nil) == nil {
 		t.Fatal("local credit changed")

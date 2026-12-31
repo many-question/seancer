@@ -116,6 +116,10 @@ func TestCommands(t *testing.T) {
 		case "tasks/tsk_one/cancel":
 			v = proto.Task{ID: "tsk_one", State: proto.Canceled}
 		case "files":
+			if r.URL.Query().Get("dir") == "sim/tsk_wave" {
+				v = proto.ListFilesResponse{Items: []proto.File{{Path: "sim/tsk_wave/raw", Type: "dir"}}}
+				break
+			}
 			v = proto.ListFilesResponse{Items: []proto.File{{Path: "foo", SHA256: strings.Repeat("a", 64)}}}
 		case "files/foo":
 			switch r.Method {
@@ -161,6 +165,9 @@ func TestCommands(t *testing.T) {
 			id := strings.TrimPrefix(path, "tasks/")
 			task := proto.Task{ID: id, Kind: "echo", Mode: proto.Batch, State: proto.Succeeded, Log: new("echo/tsk_one/main.log"), EndedAt: new(time.Unix(10, 0)), Result: &proto.Result{Verdict: proto.Pass, Outputs: map[string]string{"out": "foo"}}}
 			switch id {
+			case "tsk_wave":
+				task.Dir = "sim/tsk_wave/"
+				task.Result.Outputs = map[string]string{"raw_dir": "sim/tsk_wave/raw", "out": "foo"}
 			case "tsk_failed":
 				task.EndedAt = new(time.Unix(7, 0))
 				task.State = proto.Failed
@@ -294,6 +301,17 @@ match={kind="other"}
 		t.Fatal(v)
 	}
 	run(0, "result", "aa/tsk_one", "--fetch", "auto", "-o", "out")
+	for _, mode := range []string{"auto", "all"} {
+		v := run(0, "result", "aa/tsk_wave", "--fetch", mode)["outputs"].(object)["raw_dir"].(object)
+		if v["skipped"] != "directory" || v["ref"] != "aa:sim/tsk_wave/raw" {
+			t.Fatal(v)
+		}
+	}
+	run(2, "result", "aa/tsk_wave", "--fetch", "raw_dir")
+	run(2, "result", "aa/tsk_wave", "--fetch", "out,raw_dir", "-o", "partial")
+	if _, err := os.Stat("partial/foo"); !os.IsNotExist(err) {
+		t.Fatal("download before directory preflight", err)
+	}
 	if b, e := os.ReadFile("out/foo"); e != nil || string(b) != "abc" {
 		t.Fatal(string(b), e)
 	}
@@ -322,7 +340,9 @@ match={kind="other"}
 	run(0, "files", "get", "aa:foo", "local")
 	run(0, "files", "put", "local", "aa:foo")
 	run(0, "files", "rm", "aa:foo")
-	run(0, "usage", "--since", "2026-01-01T00:00:00Z")
+	if _, ok := run(0, "usage", "--since", "2026-01-01T00:00:00Z")["shared_wallets"]; ok {
+		t.Fatal("unexpected wallet group")
+	}
 	run(0, "gc", "--uploads", "14d", "--dry-run")
 	before := calls.Load()
 	run(2, "purge", "--server", "aa")
@@ -431,4 +451,41 @@ func TestRelayCommands(t *testing.T) {
 	invoke(t, false, 0, "config", "enable", "gw")
 	invoke(t, false, 0, "servers")
 	invoke(t, false, 2, "status", "bb/tsk_one")
+}
+
+func TestSharedWalletAccounts(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("SEANCER_CONFIG", "user.toml")
+	config := fmt.Sprintf("[client]\nstate_dir=%q\n", t.TempDir())
+	for _, node := range []struct {
+		name, user string
+		balance    float64
+	}{{"aa", "first", 0}, {"bb", "first", 12}, {"cc", "second", 7}} {
+		h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/info" {
+				json.NewEncoder(w).Encode(proto.Info{InstanceID: node.name, User: node.user})
+				return
+			}
+			b := &proto.BudgetUsage{Shared: true, WalletID: "entry", Balance: node.balance}
+			if node.balance > 0 {
+				b.NextRefillAt = time.Now()
+			}
+			json.NewEncoder(w).Encode(proto.Usage{Budget: b})
+		}))
+		t.Cleanup(h.Close)
+		config += fmt.Sprintf("[[servers]]\nname=%q\nurl=%q\nkey='test'\n", node.name, h.URL)
+	}
+	write(t, "user.toml", config)
+	var data object
+	line := invoke(t, false, 0, "usage")
+	if err := json.Unmarshal([]byte(line), &data); err != nil {
+		t.Fatal(err)
+	}
+	groups := data["shared_wallets"].(object)
+	for user, want := range map[string]float64{"first": 12, "second": 7} {
+		w := groups["entry/"+user].(object)
+		if len(groups) != 2 || w["user"] != user || w["budget"].(object)["balance"] != want {
+			t.Fatal(line)
+		}
+	}
 }

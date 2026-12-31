@@ -124,6 +124,9 @@ func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Qu
 		}
 	}
 	mult := a.projectedMultiplier(float64(r.Resources.CPU)*float64(count), float64(r.Resources.MemoryMB)*float64(count))
+	if len(a.c.Price.Tiers) > 0 {
+		q.PriceMultiplier = mult
+	}
 	err = a.db.WriteTx(ctx, func(tx *sql.Tx) error {
 		now := store.Now()
 		if err := a.checkCredit(tx, uid, now); err != nil {
