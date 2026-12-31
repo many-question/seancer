@@ -133,9 +133,11 @@ class AdapterTest(unittest.TestCase):
         log = (self.work / "sim.spectre.log").read_bytes()
         self.assertTrue(log.startswith(output))
         self.assertIn(b"relative/legacy/file -I[site]", log)
-        self.assertEqual(log.count(b"[site]"), 4)
+        self.assertEqual(log.count(b"[site]"), 6)
+        self.assertIn(b"Current working directory: [site]", log)
+        self.assertIn(b"Reading file: [site]", log)
         self.assertIn(b"[site] /opt/tool ./local.scs", log)
-        for word in (str(self.base).encode(), b"private.scs", b" /legacy", b"hidden"):
+        for word in (str(self.base).encode(), str(self.work).encode(), b"seancer_run.scs", b"private.scs", b" /legacy", b"hidden"):
             self.assertNotIn(word, log)
         s = json.loads((self.work / "result.json").read_text())["summary"]
         self.assertTrue(s["teardown_sigsegv"])

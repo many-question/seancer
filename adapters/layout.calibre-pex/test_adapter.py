@@ -314,7 +314,7 @@ class Adapter(unittest.TestCase):
             with tarfile.open(str(self.work / "pex.tar.gz")) as f:
                 self.assertEqual(sorted(f.getnames()), sorted("pex." + suffix + ext for ext in
                                  ("", ".pex", ".pxi", ".lvs.ext", ".pex.report1",
-                                  ".INV_T180.pxi", ".inv_t28.pxi", ".cell$1.pxi")))
+                                  ".INV_A.pxi", ".inv_b.pxi", ".cell$1.pxi")))
         for i, stage in enumerate(("-phdb", "-pdb", "-fmt"), 1):
             self.execute(stage, fail=True)
             self.assertEqual(len(self.calls), i)

@@ -236,7 +236,7 @@ def models(args, lines, search, private, explicit):
 def command(args, target):
     lines = ["// Seancer Spectre wrapper", "simulator lang=spectre"]
     search = [STAGE]
-    private, prefixes = set(), set()
+    private, prefixes = {str(Path.cwd()), str(Path.cwd().resolve())}, set()
     mounts = models(args, lines, search, private, prefixes)
     private.update(map(str, mounts))
     for key, value in sorted(args.get("vars", {}).items()):

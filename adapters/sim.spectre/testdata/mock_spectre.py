@@ -34,6 +34,8 @@ if "print-paths" in source:
             print("x" * 65530 + path[:6], end="", flush=True)
             print(path[6:] + "/private.scs", flush=True)
     if "exit=139" in source:
+        print("Current working directory:", Path.cwd(), flush=True)
+        print("Reading file:", str(Path.cwd() / "seancer_run.scs"), flush=True)
         print("relative/legacy/file -I/legacy/hidden", flush=True)
     print("/legacy/", file=sys.stderr, end="", flush=True)
     time.sleep(0.02)

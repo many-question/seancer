@@ -19,6 +19,14 @@ print("Scratch", Path.cwd())
 if "MOCK_LOG" in os.environ:
     print(os.environ["MOCK_LOG"])
 Path("unpublished.tmp").write_bytes(b"private intermediate")
+while argv[0] == "--read-only":
+    assert Path(argv[1]).is_dir()
+    print("Site directory", argv[1])
+    argv = argv[2:]
+if argv[0] == "--loopback-netns":
+    argv = argv[1:]
+if argv[0] == "--":
+    argv = argv[1:]
 assert argv[-1] == "seancer_lvs.rule"
 deck = Path(argv[-1]).read_bytes()
 assert b'LAYOUT PRIMARY "' in deck

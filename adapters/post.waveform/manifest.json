@@ -8,7 +8,7 @@
   "grant_task_token": false,
   "licenses": [],
   "required_resources": [{"type": "tool", "name": "spectre", "version": "26.1"}],
-  "default_resources": {"cpu": 1, "memory_mb": 2048, "max_runtime_s": 120},
+  "default_resources": {"cpu": 1, "memory_mb": 2048, "max_runtime_s": 60},
   "inputs": {"raw": "Unpacked waveform directory or raw.tar.gz archive from sim.spectre"},
   "live_task_read": {"param": "live_task", "allowed_kinds": ["sim.spectre"], "subpath": "raw", "fallback_subpath": "raw0", "env": "SEANCER_LIVE_TASK_RAW"},
   "outputs": {"log": "Waveform extraction log", "data": "Extracted waveform CSV or NPZ file when op=slice"},
