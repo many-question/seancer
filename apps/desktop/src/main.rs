@@ -39,10 +39,12 @@ fn open_config(app: tauri::AppHandle, path: String) -> Result<(), String> {
 fn release_url(raw: &str) -> Result<(), String> {
     if raw == "https://github.com/many-question/seancer/releases"
         || raw.starts_with("https://github.com/many-question/seancer/releases/")
+        || raw == "https://plain-analog.github.io/"
+        || raw == "https://plain-analog.github.io/zh/"
     {
         Ok(())
     } else {
-        Err("Only Seancer release URLs can be opened".into())
+        Err("URL is not on the Seancer external link allowlist".into())
     }
 }
 
@@ -94,6 +96,11 @@ fn config_paths() {
 fn release_urls() {
     assert!(release_url("https://github.com/many-question/seancer/releases").is_ok());
     assert!(release_url("https://github.com/many-question/seancer/releases/tag/client/v0.3.1").is_ok());
+    assert!(release_url("https://plain-analog.github.io/").is_ok());
+    assert!(release_url("https://plain-analog.github.io/zh/").is_ok());
+    assert!(release_url("https://plain-analog.github.io/en/").is_err());
+    assert!(release_url("http://plain-analog.github.io/").is_err());
+    assert!(release_url("https://plain-analog.github.io.example.org/").is_err());
     assert!(release_url("https://example.org/releases").is_err());
     assert!(release_url("file:///etc/passwd").is_err());
 }

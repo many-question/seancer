@@ -1,5 +1,6 @@
 import shell from './shell.js'
-import {t as tr, setLang, stored, errorText, clock, dateOnly, dateTime, relativeDate} from './i18n.js'
+import {t as tr, setLang, currentLang, stored, errorText, clock, dateOnly, dateTime, relativeDate} from './i18n.js'
+import {plainAnalogBadgeNodes} from './badges.js'
 
 const root = document.querySelector('#app')
 const prefs = {lang:'auto', live:true, poll:'10', scope:stored.focused, tail:'200', theme:stored.auto}
@@ -131,6 +132,18 @@ function releaseLink(label, url, cls='') {
   const a=el('a','btn-link '+cls,label)
   a.href=url;a.target='_blank';a.rel='noopener noreferrer'
   return a
+}
+function aboutEcosystem() {
+  const {url, label, nodes}=plainAnalogBadgeNodes(currentLang())
+  const link=shell.openExternal
+    ? button(nodes,()=>shell.openExternal(url),'pa-badge-link')
+    : el('a','pa-badge-link',...nodes)
+  if(!shell.openExternal){
+    link.href=url;link.target='_blank';link.rel='noopener noreferrer'
+  }
+  link.setAttribute('aria-label',label)
+  link.title=label
+  return box('about-eco',hint(tr('ecosystem')),link)
 }
 function renderUpdateBanner() {
   if(!updateSlot)return
@@ -709,7 +722,8 @@ async function settings(signal,add=false) {
             drawAbout()
             notify(updateStatusText(res))
           }),
-          releaseLink(u?.available?tr('getUpdate'):tr('releases'),url,u?.available?'primary':''))))
+          releaseLink(u?.available?tr('getUpdate'):tr('releases'),url,u?.available?'primary':''))),
+      aboutEcosystem())
   }
   drawAbout()
   about.append(aboutBody)

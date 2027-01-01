@@ -79,6 +79,18 @@ summary {cursor:pointer;color:var(--muted)}
 .btn-link {display:inline-flex;align-items:center;text-decoration:none;border-radius:8px;padding:7px 11px;font-weight:500;color:inherit}
 .btn-link:hover {background:var(--wash)}
 .btn-link.primary,.btn-link.primary:hover {background:#146655;color:white}
+.about-eco {margin-top:14px;padding-top:14px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px 14px;flex-wrap:wrap}
+.pa-badge-link {display:inline-flex;align-items:center;padding:0;border:0;border-radius:8px;max-width:100%;text-decoration:none;background:transparent}
+.pa-badge-link:hover {background:transparent;opacity:.9}
+.pa-badge-link svg {max-width:100%;height:auto}
+.pa-badge-link .pa-badge-light {display:block}
+.pa-badge-link .pa-badge-dark {display:none}
+:root[data-theme="深色"] .pa-badge-link .pa-badge-light {display:none}
+:root[data-theme="深色"] .pa-badge-link .pa-badge-dark {display:block}
+@media(prefers-color-scheme:dark) {
+  :root[data-theme="跟随系统"] .pa-badge-link .pa-badge-light {display:none}
+  :root[data-theme="跟随系统"] .pa-badge-link .pa-badge-dark {display:block}
+}
 .columns {grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:24px}
 .dot {display:inline-block;width:8px;height:8px;border-radius:50%;background:#95a1ae;flex:none}
 .online,.running {background:#17a480}

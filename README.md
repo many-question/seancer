@@ -1,5 +1,13 @@
 # seancer
 
+<a href="https://plain-analog.github.io/" rel="noopener">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://plain-analog.github.io/badges/v1/included-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://plain-analog.github.io/badges/v1/included-light.svg">
+    <img alt="PlainAnalog Included" src="https://plain-analog.github.io/badges/v1/included.svg" height="24">
+  </picture>
+</a>
+
 A decentralized, agent-friendly EDA compute task dispatch and observation system for IC design, built to coordinate compute resources and EDA tools across an organization.
 
 > Project website: **[many-question.github.io/seancer](https://many-question.github.io/seancer/)**

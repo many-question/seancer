@@ -241,6 +241,7 @@ export const zh = {
   dev: '开发版',
   latestVersion: '已是最新版本（v{version}）',
   latest: '已是最新版本',
+  ecosystem: '生态收录',
   // Error codes
   'error.preferences_save_failed': '显示偏好保存失败，请检查本机状态目录',
   'error.tls_ca_invalid': 'CA 文件无效或无法读取',
@@ -283,7 +284,7 @@ export const zh = {
   'error.instance_changed': '实例指纹已变更，请核对',
   'error.desktop_start': '无法启动本地 UI 服务',
   'error.desktop_config': '无法打开配置文件',
-  'error.desktop_url': '无法打开发布页',
+  'error.desktop_url': '无法打开外部链接',
   'error.connection': '无法连接本地 UI 服务',
 }
 
@@ -527,6 +528,7 @@ export const en = {
   dev: 'Development build',
   latestVersion: 'Up to date (v{version})',
   latest: 'Up to date',
+  ecosystem: 'Ecosystem',
   // Error codes
   'error.preferences_save_failed': 'Could not save preferences. Check the local state directory.',
   'error.tls_ca_invalid': 'The CA file is invalid or unreadable.',
@@ -569,7 +571,7 @@ export const en = {
   'error.instance_changed': 'Instance ID changed. Verify the new ID.',
   'error.desktop_start': 'Could not start the local UI service.',
   'error.desktop_config': 'Could not open the configuration file.',
-  'error.desktop_url': 'Could not open the releases page.',
+  'error.desktop_url': 'Could not open the external link.',
   'error.connection': 'Cannot reach the local UI service.',
 }
 
@@ -580,6 +582,8 @@ export function resolveLang(value, browser = globalThis.navigator?.language) {
   return /^zh/i.test(browser || '') ? 'zh' : 'en'
 }
 let lang = resolveLang('auto')
+
+export const currentLang = () => lang
 
 export function setLang(value) {
   lang = resolveLang(value)
