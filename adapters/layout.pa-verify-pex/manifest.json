@@ -1,0 +1,38 @@
+{
+  "kind": "layout.pa-verify-pex",
+  "version": "1",
+  "title": "pa-verify PEX",
+  "description": "Extract parasitics, optionally annotating a reference netlist.",
+  "modes": ["call", "batch"],
+  "requires_sandbox": false,
+  "grant_task_token": false,
+  "licenses": [],
+  "required_resources": [{"type": "tool", "name": "pa-verify", "version": "0.30.14"}],
+  "default_resources": {"cpu": 2, "memory_mb": 8192, "max_runtime_s": 600},
+  "required_inputs": ["layout"],
+  "inputs": {
+    "layout": "GDSII or OASIS layout file",
+    "schematic": "Optional SPICE or CDL reference netlist to annotate with parasitics"
+  },
+  "outputs": {"log": "layout.pa-verify-pex.log", "summary": "pex.json", "netlist": "pex.sp", "pex_archive": "pex.tar.gz"},
+  "env": {
+    "PA_VERIFY_BIN": "/usr/local/bin/pa-verify-sandbox",
+    "PA_VERIFY_PDKS_FILE": "/etc/seancer/pa-verify-pdks.json",
+    "PA_VERIFY_LAUNCHER_MODE": "sandbox",
+    "PA_VERIFY_WORK_ROOT": ""
+  },
+  "catalog_exec": ["python3", "./run.py", "--catalog"],
+  "catalog_watch_env": "PA_VERIFY_PDKS_FILE",
+  "exec": ["python3", "./run.py"],
+  "params": {
+    "type": "object",
+    "required": ["pdk", "top"],
+    "additionalProperties": false,
+    "properties": {
+      "pdk": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+      "top": {"type": "string", "pattern": "^[A-Za-z0-9_.+-]{1,256}$"},
+      "mode": {"type": "string", "enum": ["c", "rc"]},
+      "coupling": {"type": "boolean", "default": true}
+    }
+  }
+}

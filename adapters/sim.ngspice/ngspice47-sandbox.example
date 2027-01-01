@@ -1,0 +1,25 @@
+#!/bin/bash
+# Site-owned launcher. Adjust the installation path to a complete runtime.
+set -euo pipefail
+runtime=/opt/ngspice47
+args=(--unshare-all --die-with-parent --new-session --cap-drop ALL
+      --tmpfs / --tmpfs /tmp --proc /proc --dev /dev
+      --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind-try /lib64 /lib64
+      --ro-bind /bin /bin --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache
+      --ro-bind "$runtime" /runtime --setenv PATH /runtime/bin:/usr/bin:/bin
+      --setenv HOME /work --setenv LD_LIBRARY_PATH /runtime/lib)
+while [[ ${1:-} == --read-only ]]; do
+    [[ $# -ge 2 && $2 == /* && $2 != / && -d $2 && ! -L "$2" ]] || exit 2
+    args+=(--ro-bind "$2" "$2")
+    shift 2
+done
+[[ ${1:-} == -- ]] || exit 2
+shift
+[[ $# == 2 && $1 == -b && $2 == seancer_run.cir ||
+   $# == 4 && $1 == -b && $2 == -r && $3 == raw/ngspice.raw && $4 == seancer_run.cir ]] || exit 2
+[[ ${OMP_NUM_THREADS:-} =~ ^[1-9][0-9]*$ ]] || OMP_NUM_THREADS=1
+export NGSPICE_OSDI_DIR=/runtime/lib/ngspice
+args+=(--setenv NGSPICE_OSDI_DIR "$NGSPICE_OSDI_DIR"
+      --setenv SPICE_SCRIPTS /runtime/share/ngspice/scripts
+      --setenv OMP_NUM_THREADS "$OMP_NUM_THREADS")
+exec env -i bwrap "${args[@]}" --bind "$PWD" /work --chdir /work -- /runtime/bin/ngspice "$@"

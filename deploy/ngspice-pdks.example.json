@@ -1,0 +1,52 @@
+{
+  "demo_pdk": {
+    "root": "/srv/pdks/demo_pdk",
+    "extra_readonly_dirs": [],
+    "include_dirs": [
+      "models"
+    ],
+    "spinit_lines": [
+      "set ngbehavior=hsa"
+    ],
+    "osdi": [
+      "demo.osdi"
+    ],
+    "redact_prefixes": [
+      "/srv/legacy/"
+    ],
+    "default_corner": "tt",
+    "corners": {
+      "tt": {
+        "includes": [
+          {
+            "file": "models/devices.lib",
+            "section": "tt"
+          },
+          {
+            "file": "models/passives.inc"
+          }
+        ],
+        "extra_lines": [
+          ".option reltol=0.001"
+        ]
+      },
+      "none": {
+        "includes": []
+      }
+    }
+  },
+  "demo_variant": {
+    "root": "/srv/pdks/demo_variant",
+    "default_variant": "standard",
+    "variants": {
+      "standard": {
+        "default_corner": "tt",
+        "corners": {
+          "tt": {
+            "includes": []
+          }
+        }
+      }
+    }
+  }
+}

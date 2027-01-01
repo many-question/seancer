@@ -1,0 +1,28 @@
+{
+  "demo_pdk": {
+    "root": "/srv/pdks/demo_pdk",
+    "extra_readonly_dirs": [],
+    "redact_prefixes": [
+      "/srv/legacy/"
+    ],
+    "drc": {
+      "enabled": true,
+      "default_threads": 1,
+      "max_threads": 4,
+      "threads_var": "threads",
+      "fixed_vars": {
+        "example_flag": "true"
+      }
+    },
+    "lvs": {
+      "enabled": true,
+      "default_threads": 1,
+      "max_threads": 2,
+      "threads_var": "workers"
+    },
+    "pex": {
+      "enabled": true,
+      "default_mode": "rc"
+    }
+  }
+}

@@ -174,7 +174,7 @@ jobs:
           cp LICENSE "$dir/"
           cp -r deploy "$dir/deploy"
           mkdir -p "$dir/adapters"
-          for adapter in sim.spectre layout.calibre-drc layout.calibre-lvs layout.calibre-pex; do
+          for adapter in sim.spectre sim.ngspice layout.calibre-drc layout.calibre-lvs layout.calibre-pex layout.pa-verify-drc layout.pa-verify-lvs layout.pa-verify-pex; do
             mkdir -p "$dir/adapters/${adapter}"
             cp "adapters/${adapter}/manifest.json" \
                "adapters/${adapter}/run.py" \
@@ -183,6 +183,9 @@ jobs:
                "$dir/adapters/${adapter}/"
             chmod 0755 "$dir/adapters/${adapter}/run.py"
           done
+          cp adapters/sim.ngspice/ngspice47-sandbox.example "$dir/adapters/sim.ngspice/"
+          cp adapters/layout.pa-verify-drc/pa-verify-sandbox.example "$dir/adapters/layout.pa-verify-drc/"
+          chmod 0755 "$dir/adapters/sim.ngspice/ngspice47-sandbox.example" "$dir/adapters/layout.pa-verify-drc/pa-verify-sandbox.example"
           mkdir -p "$dir/adapters/post.waveform"
           cp adapters/post.waveform/manifest.json \
              adapters/post.waveform/run.py \

@@ -5,3 +5,6 @@ adapters/*/run.py text eol=lf
 adapters/post.waveform/** text eol=lf
 adapters/*/test_adapter.py text eol=lf
 adapters/sim.spectre/testdata/mock_spectre.py text eol=lf
+adapters/*/*.example text eol=lf
+adapters/*/testdata/mock_ngspice.py text eol=lf
+adapters/*/testdata/mock_pa_verify.py text eol=lf
