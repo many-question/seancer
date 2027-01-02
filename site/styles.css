@@ -328,6 +328,5 @@ html[lang^="zh"] .pa-lang-en { display: none }
   .archive-cols li { flex-direction: column; gap: 2px }
 }
 @media (prefers-reduced-motion: reduce) {
-  .core-btn.is-bursting .core-vector { animation: none !important }
   * { transition: none !important }
 }

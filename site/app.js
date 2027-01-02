@@ -476,7 +476,6 @@ applyLang(initial, false);
   let rafId = null;
   let lastFrameTs = null;
   let frameErrors = 0;
-  let staticPreset = 0;
   let inView = true;
 
   let width = 560;
@@ -484,9 +483,6 @@ applyLang(initial, false);
   let dpr = 1;
   let ambientGradient = null;
   const pointer = { targetX: 0, targetY: 0, x: 0, y: 0 };
-
-  const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let reduced = motionQuery.matches;
 
   function makeHaloSprite(rgb, innerAlpha) {
     const size = 256;
@@ -592,33 +588,6 @@ applyLang(initial, false);
     for (let i = 0; i < ids.length; i++) activateSlot(slots[ids[i]], true);
   }
 
-  function configureStaticSwarm(preset) {
-    const presets = [
-      [0, 2, 4, 6, 8, 10, 13, 15, 17, 19],
-      [1, 3, 5, 7, 9, 11, 12, 14, 16, 18]
-    ];
-    const set = new Set(presets[preset % presets.length]);
-    waves.length = 0;
-    coreGlow = 0;
-    for (let i = 0; i < slots.length; i++) {
-      const s = slots[i];
-      s.pulses = [];
-      s.wake = null;
-      s.flash = 0;
-      if (set.has(i)) {
-        s.state = 'active';
-        s.stateTime = 2;
-        s.activeDuration = 5;
-        s.glyph = GLYPHS[(i + preset) % GLYPHS.length];
-        s.tone = toneFor(s.glyph, s.ring);
-        s.pulses.push({ t: 0.42 + (i % 3) * 0.14, speed: 0, dir: 1 });
-      } else {
-        s.state = 'dormant';
-        s.stateTime = 0;
-      }
-    }
-  }
-
   const BURST_RINGS = [
     { delay: 0, segs: 4, width: 2.3, tone: 'white', alpha: 0.62, twist: 0.16 },
     { delay: 0.11, segs: 4, width: 2.0, tone: 'cyan', alpha: 0.56, twist: -0.10 },
@@ -638,7 +607,7 @@ applyLang(initial, false);
   }
 
   function triggerCoreAnimation() {
-    if (!coreTrigger || reduced) return;
+    if (!coreTrigger) return;
     coreTrigger.classList.remove('is-bursting');
     void coreTrigger.offsetWidth;
     coreTrigger.classList.add('is-bursting');
@@ -646,13 +615,6 @@ applyLang(initial, false);
 
   /* Strictly additive click handler: never clears or resets in-flight waves, pulses, or live nodes */
   function summonBurst() {
-    if (reduced) {
-      staticPreset += 1;
-      configureStaticSwarm(staticPreset);
-      renderFrame();
-      return;
-    }
-
     triggerCoreAnimation();
     coreGlow = 1;
 
@@ -703,8 +665,8 @@ applyLang(initial, false);
   }
 
   function slotGeometry(slot, cx, cy, minDim) {
-    const floatX = reduced ? 0 : Math.cos(elapsed * slot.driftSpeed + slot.driftPhase) * 3.6 * slot.depth;
-    const floatY = reduced ? 0 : Math.sin(elapsed * slot.driftSpeed * 0.83 + slot.driftPhase) * 3.6 * slot.depth;
+    const floatX = Math.cos(elapsed * slot.driftSpeed + slot.driftPhase) * 3.6 * slot.depth;
+    const floatY = Math.sin(elapsed * slot.driftSpeed * 0.83 + slot.driftPhase) * 3.6 * slot.depth;
     const parX = pointer.x * 8 * slot.depth;
     const parY = pointer.y * 8 * slot.depth;
     const extra = slot.state === 'evaporating' ? easeInOutSine(slot.stateTime / slot.evapDuration) * 9 : 0;
@@ -915,7 +877,7 @@ applyLang(initial, false);
   }
 
   function breathValue() {
-    return reduced ? 0 : Math.sin((elapsed / BREATH_PERIOD) * TAU);
+    return Math.sin((elapsed / BREATH_PERIOD) * TAU);
   }
 
   function syncCore(breath) {
@@ -986,7 +948,7 @@ applyLang(initial, false);
       const s = slots[i];
       if (s.state !== 'dormant' || s.wake) continue;
       const g = geo[i];
-      const tw = reduced ? 0.16 : 0.095 + 0.07 * Math.sin(elapsed * 1.1 + s.driftPhase);
+      const tw = 0.095 + 0.07 * Math.sin(elapsed * 1.1 + s.driftPhase);
       const d = 2.1 * s.depth;
       ctx.fillStyle = `rgba(${s.ring === 0 ? RGB.cyan : RGB.azure}, ${tw.toFixed(3)})`;
       ctx.beginPath();
@@ -1060,7 +1022,7 @@ applyLang(initial, false);
         if (ct < startT || ct > endT) continue;
         const head = quadPoint(g, ct);
         const tail = quadPoint(g, clamp(ct - pulse.dir * 0.12, t0, 1));
-        const edge = reduced ? 0.75 : Math.sin(clamp(pulse.t, 0, 1) * Math.PI);
+        const edge = Math.sin(clamp(pulse.t, 0, 1) * Math.PI);
         const pa = alpha * edge;
         if (pa <= 0.02) continue;
         const outTone = s.tone === 'azure' ? 'azure' : 'cyan';
@@ -1118,7 +1080,7 @@ applyLang(initial, false);
         scale = 0.7 + 0.3 * easeOutBack(q);
         birth = q;
       } else if (s.state === 'active') {
-        scale = 1 + (reduced ? 0 : Math.sin(elapsed * 2 + s.driftPhase) * 0.022);
+        scale = 1 + Math.sin(elapsed * 2 + s.driftPhase) * 0.022;
       } else {
         const p = clamp(s.stateTime / s.evapDuration, 0, 1);
         alpha = 1 - easeInOutSine((p - 0.12) / 0.88);
@@ -1180,7 +1142,7 @@ applyLang(initial, false);
   }
 
   function shouldRun() {
-    return !reduced && inView && !document.hidden;
+    return inView && !document.hidden;
   }
 
   function resizeCanvas() {
@@ -1200,7 +1162,7 @@ applyLang(initial, false);
     ambientGradient.addColorStop(0.68, 'rgba(255, 159, 28, 0.016)');
     ambientGradient.addColorStop(1, 'rgba(9, 14, 20, 0)');
 
-    if (reduced || rafId === null) renderFrame();
+    if (rafId === null) renderFrame();
   }
 
   function scheduleFrame() {
@@ -1257,7 +1219,7 @@ applyLang(initial, false);
   }
 
   function ensureRunning() {
-    if (reduced || document.hidden) {
+    if (document.hidden) {
       stopLoop();
       return;
     }
@@ -1278,7 +1240,7 @@ applyLang(initial, false);
   }
 
   stage.addEventListener('pointermove', e => {
-    if (reduced || e.pointerType === 'touch') return;
+    if (e.pointerType === 'touch') return;
     const rect = stage.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     pointer.targetX = clamp(((e.clientX - rect.left) / rect.width - 0.5) * 2, -1, 1);
@@ -1289,25 +1251,6 @@ applyLang(initial, false);
     pointer.targetX = 0;
     pointer.targetY = 0;
   });
-
-  function onMotionChange(e) {
-    reduced = e.matches;
-    if (reduced) {
-      stopLoop();
-      pointer.x = pointer.y = pointer.targetX = pointer.targetY = 0;
-      coreGlow = 0;
-      configureStaticSwarm(staticPreset);
-      renderFrame();
-    } else {
-      seedInitialSwarm();
-      ensureRunning();
-    }
-  }
-  if (typeof motionQuery.addEventListener === 'function') {
-    motionQuery.addEventListener('change', onMotionChange);
-  } else if (typeof motionQuery.addListener === 'function') {
-    motionQuery.addListener(onMotionChange);
-  }
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopLoop();
@@ -1332,7 +1275,7 @@ applyLang(initial, false);
       const entry = entries[entries.length - 1];
       inView = Boolean(entry.isIntersecting) || isStageVisible();
       if (inView) {
-        if (!reduced && !document.hidden) {
+        if (!document.hidden) {
           if (width <= 0 || height <= 0 || canvas.width === 0 || canvas.height === 0) resizeCanvas();
           startLoop();
         }
@@ -1352,8 +1295,7 @@ applyLang(initial, false);
     ensureRunning();
   });
 
-  if (reduced) configureStaticSwarm(0);
-  else seedInitialSwarm();
+  seedInitialSwarm();
   resizeCanvas();
   ensureRunning();
 })();
