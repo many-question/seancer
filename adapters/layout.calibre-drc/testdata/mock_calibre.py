@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone mock for Calibre DRC argv and tool output."""
+"""Standalone mock for DRC launcher argv and tool output."""
 import json
 import os
 from pathlib import Path
@@ -30,6 +30,9 @@ if argv[0] == "--":
 assert argv[-1] == "seancer_drc.rule"
 deck = Path(argv[-1]).read_bytes()
 assert b'LAYOUT PRIMARY "' in deck
+if b"// fixture" in deck:
+    assert b"#DEFINE X\n" in deck
+    assert b"LAYOUT CASE YES" in deck
 assert Path(re.search(br'LAYOUT PATH "(\./_input/layout\.\w+)"', deck)[1].decode()).is_file()
 print("Calibre v2025.2_1", flush=True)
 case = os.environ.get("MOCK_CASE", "")
@@ -52,7 +55,7 @@ assert b'DRC RESULTS DATABASE "drc.db" ASCII' in deck
 assert b'DRC SUMMARY REPORT "drc.sum" REPLACE' in deck
 Path("drc.db").write_bytes(b"results")
 with open("drc.sum", "w") as f:
-    print("TOTAL DRC RuleChecks Executed: 210", file=f)
+    print("TOTAL DRC RuleChecks Executed:", 0 if case == "zero" else 210, file=f)
     if case != "invalid":
         count = 0
         if case == "violations":

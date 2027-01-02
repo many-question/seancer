@@ -70,7 +70,7 @@ func TestAdapter(t *testing.T) {
 }
 
 // Submit through the real CLI, scheduler and local backend. Only the
-// licensed Calibre binary is replaced.
+// licensed Calibre launcher is replaced.
 func TestFetch(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Resources = []proto.HostResource{{Type: "tool", Name: "calibre", Version: "2025.2"}}
@@ -130,10 +130,17 @@ func TestFetch(t *testing.T) {
 		must(t, os.WriteFile(name, []byte("// fixture\n"), 0600))
 		args = append(args, "--in", key+"="+name)
 	}
+	args = append(args, "--set", "defines.X=true", "--set", "svrf_overrides=LAYOUT CASE YES", "--set", "ground=0")
 	handle := run(0, append(args, "--set", "top=TOP")...)["handle"].(string)
 	for _, fetch := range []string{"auto", "all"} {
 		result := run(0, "result", handle, "--fetch", fetch, "-o", fetch)
 		summary := result["summary"].(map[string]any)
+		if summary["svrf_overridden"] != true {
+			t.Fatal(summary)
+		}
+		if summary["reference_net"].(map[string]any)["binding"] != "node_0" {
+			t.Fatal(summary)
+		}
 		if summary["format"] != "oasis" || summary["calibre_version"] != "2025.2_1" || result["verdict"] != "none" {
 			t.Fatal(result)
 		}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone mock for Calibre PEX argv and tool output."""
+"""Standalone mock for PEX launcher argv and tool output."""
 import json
 import os
 from pathlib import Path
@@ -30,6 +30,9 @@ if argv[0] == "--":
 assert argv[-1] == "seancer_pex.rule"
 deck = Path(argv[-1]).read_bytes()
 assert b'LAYOUT PRIMARY "' in deck
+if b"// fixture" in deck:
+    assert b"#DEFINE X\n" in deck
+    assert b"LAYOUT CASE YES" in deck
 assert Path(re.search(br'LAYOUT PATH "(\./_input/layout\.\w+)"', deck)[1].decode()).is_file()
 print("Calibre v2025.2_1", flush=True)
 case = os.environ.get("MOCK_CASE", "")
@@ -74,8 +77,29 @@ elif argv[1] == "-fmt":
     name = match[1].decode()
     Path(name).write_bytes(b"" if case == "empty" else mode)
     for ext in (".pex", ".pxi", ".lvs.ext", ".pex.report1", ".tmp", ".pex.report.tmp",
-                ".INV_A.pxi", ".inv_b.pxi", ".cell$1.pxi"):
+                ".INV_T180.pxi", ".inv_t28.pxi", ".cell$1.pxi"):
         Path(name + ext).write_bytes(b"sidecar")
     Path("other.pex").write_bytes(b"other")
+    if case == "reference" or b'GROUND "0"' in deck:
+        main = Path(name)
+        net = "0" if b'GROUND "0"' in deck else "VSUB_CHIP" if b"GROUND VSUB_CHIP" in deck else "VSS"
+        top = re.search(br'SOURCE PRIMARY "([^"]+)"', deck)[1].decode()
+        if name.endswith("spef"):
+            main.write_text("*SPEF demo\n*NAME_MAP\n*1 VSUB_CHIP\n*2 out\n*3 VSS\n"
+                            "*GROUND_NETS\n*3\n*PORTS\n*2 O\n*D_NET *2 1\n*CONN\n*P *1 I\n*CAP\n" +
+                            {"0": "1 *2 1\n", "VSUB_CHIP": "1 *2 *1 1\n2 *1 *1 2\n",
+                             "VSS": "1 *2 *3 1\n"}[net] + "*END\n")
+        else:
+            header = "*|GROUND_NET " + net + "\n" if name.endswith("dspf") else ""
+            if b"PEX NETLIST GLOBAL NETS" in deck:
+                header += ".GLOBAL Vss\n"
+            main.write_text(header + '.include "' + str(main.absolute()) + '.pex"\n.SUBCKT ' + top +
+                            ' out\n+ vsub_chip / param=1\n.inc "' + name + '.pxi"\n.ENDS\n.END\n')
+            Path(name + ".pex").write_text(
+                ".SUBCKT leaf P N\nC1 P N 1f\nC2 N N 2f\n.ends\n"
+                ".subckt cell A B\nX1 A B leaf\n.ends\n"
+                ".subckt unused A\nC0 A A 3f\n.ends\n")
+            Path(name + ".pxi").write_text("Xload out\n* skip\n+ " + net + " / cell $ comment\n")
+            print("Net name conflict: private detail")
 else:
     raise AssertionError(argv)

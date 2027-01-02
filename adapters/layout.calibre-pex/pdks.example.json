@@ -1,16 +1,17 @@
 {
   "example28": {
     "root": "/srv/seancer-pdks/example28/calibre",
+    "extra_readonly_dirs": [],
     "redact_prefixes": ["/home/"],
     "drc": {
       "default_rule": "cell",
-      "rules": {"cell": {"file": "drc/drc_rule_cell"}, "chip": {"file": "drc/drc_rule_chip"}}
+      "rules": {"cell": {"file": "drc/drc_rule_cell"}, "chip": {"allow_svrf_overrides": false, "file": "drc/drc_rule_chip"}}
     },
-    "lvs": {"default_rule": "1p9m", "rules": {"1p9m": {"file": "lvs/calibre.lvs", "source_added": "lvs/source.added"}}},
+    "lvs": {"default_rule": "1p9m", "rules": {"1p9m": {"file": "lvs/calibre.lvs", "source_added": "lvs/source.added", "allow_svrf_overrides": true}}},
     "pex": {
       "default_rule": "typical",
       "rules": {
-        "typical": {"file": "rcx/calibre.rcx", "source_added": "rcx/source.added", "xcell": "rcx/xcell"}
+        "typical": {"file": "rcx/calibre.rcx", "source_added": "rcx/source.added", "xcell": "rcx/xcell", "loopback_netns": false, "allow_svrf_overrides": true}
       }
     }
   }

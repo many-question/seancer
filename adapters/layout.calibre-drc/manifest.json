@@ -17,6 +17,7 @@
     "CALIBRE_WORK_ROOT": "",
     "CALIBRE_PDKS_FILE": "/etc/seancer/calibre-pdks.json",
     "CALIBRE_LAUNCHER_MODE": "sandbox",
+    "CALIBRE_ALLOW_SVRF_OVERRIDES": "true",
     "CALIBRE_ALLOW_CUSTOM_RULE": "true"
   },
   "catalog_exec": ["python3", "./run.py", "--catalog"],
@@ -27,6 +28,18 @@
     "additionalProperties": false,
     "required": ["top"],
     "properties": {
+      "defines": {
+        "type": "object", "maxProperties": 64, "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"},
+        "additionalProperties": {"type": ["boolean", "number", "string"], "pattern": "^[A-Za-z0-9_.+-]{1,128}$"}
+      },
+      "variables": {
+        "type": "object", "maxProperties": 64, "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"},
+        "additionalProperties": {"type": ["number", "string"], "pattern": "^[A-Za-z0-9_.+-]{1,128}$"}
+      },
+      "svrf_overrides": {
+        "type": ["string", "array"], "minLength": 1, "maxLength": 512, "minItems": 1, "maxItems": 64,
+        "items": {"type": "string", "minLength": 1, "maxLength": 512}
+      },
       "pdk": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
       "rule": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
       "top": {"type": "string", "pattern": "^[A-Za-z0-9_.+-]{1,256}$"},
