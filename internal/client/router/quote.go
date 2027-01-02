@@ -21,6 +21,19 @@ type spec struct {
 
 func scope(t proto.TaskRequest) spec { return spec{t.Kind, value(t.KindVersion), t.Mode, t.Resources} }
 
+func draining(err error) (string, bool) {
+	var ae *api.APIError
+	if !errors.As(err, &ae) || ae.StatusCode != 503 || ae.ErrorResponse.Error.Code != proto.Busy {
+		return "", false
+	}
+	message := ae.ErrorResponse.Error.Message
+	const prefix = "server is draining"
+	if message == prefix {
+		return "", true
+	}
+	return strings.CutPrefix(message, prefix+": ")
+}
+
 func (r *Router) quote(ctx context.Context, j *job, c *Candidate) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(j.route.QuoteTimeout))
 	defer cancel()
@@ -67,6 +80,10 @@ func (r *Router) quote(ctx context.Context, j *job, c *Candidate) {
 			q, err := c.client.Quote(ctx, proto.QuoteRequest{TaskRequest: t, Count: &count})
 			if err != nil {
 				var a *api.APIError
+				if reason, ok := draining(err); ok {
+					c.exclude("draining", reason)
+					return
+				}
 				c.badRequest = errors.As(err, &a) && a.StatusCode == 400
 				c.exclude("no_quote", err)
 				return

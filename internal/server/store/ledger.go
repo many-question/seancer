@@ -23,7 +23,7 @@ func (s *Store) balance(tx *sql.Tx, uid string) (balance, error) {
  (SELECT coalesce(sum(size_bytes),0) FROM data_files WHERE user_id=u.user_id),
  (SELECT coalesce(sum(visible_output_bytes),0) FROM tasks WHERE user_id=u.user_id AND is_deleted=0),
  (SELECT coalesce(sum(size_bytes),0) FROM pinned_blobs WHERE user_id=u.user_id AND visible_refs=0 AND active_pin_count>0)
- FROM users u WHERE user_id=?`, s.DefaultQuota, uid).Scan(&b.QuotaBytes, &stamp, &b.rate, &b.DataBytes, &b.TasksBytes, &orphan)
+ FROM users u WHERE user_id=?`, s.quota(), uid).Scan(&b.QuotaBytes, &stamp, &b.rate, &b.DataBytes, &b.TasksBytes, &orphan)
 	if err != nil {
 		return b, err
 	}

@@ -21,6 +21,15 @@ func NewLedger(c config.Config) *Ledger {
 	return &Ledger{totalCPU: c.Backend.CPU, totalMemory: c.Backend.Memory, cpu: c.Backend.CPU, memory: c.Backend.Memory, limit: c.Limits.Service.MaxPerUser, users: map[string]reservedUser{}}
 }
 
+// Keep any overcommit as negative internal headroom until reservations return.
+func (l *Ledger) resize(c config.Config) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cpu += c.Backend.CPU - l.totalCPU
+	l.memory += c.Backend.Memory - l.totalMemory
+	l.totalCPU, l.totalMemory, l.limit = c.Backend.CPU, c.Backend.Memory, c.Limits.Service.MaxPerUser
+}
+
 type reservedUser struct{ cpu, memory, services int64 }
 
 func (l *Ledger) Snapshot() proto.Capacity {
@@ -28,13 +37,25 @@ func (l *Ledger) Snapshot() proto.Capacity {
 	return c
 }
 func (l *Ledger) SnapshotUser(uid string, limits store.UserLimits) (proto.Capacity, proto.UserCapacity) {
+	c, u := l.snapshot(uid, limits)
+	return publicCapacity(c), u
+}
+
+func publicCapacity(c proto.Capacity) proto.Capacity {
+	c.FreeCPU = max(0, c.FreeCPU)
+	c.FreeMemoryMB = max(0, c.FreeMemoryMB)
+	return c
+}
+
+// Keep signed headroom internally for pricing during overcommit.
+func (l *Ledger) snapshot(uid string, limits store.UserLimits) (proto.Capacity, proto.UserCapacity) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return proto.Capacity{TotalCPU: l.totalCPU, TotalMemoryMB: l.totalMemory, FreeCPU: l.cpu, FreeMemoryMB: l.memory, ReservedTasks: l.reserved}, l.available(uid, limits)
 }
 func (l *Ledger) available(uid string, limits store.UserLimits) proto.UserCapacity {
 	u := l.users[uid]
-	v := proto.UserCapacity{UsedCPU: u.cpu, UsedMemoryMB: u.memory, FreeCPU: l.cpu, FreeMemoryMB: l.memory}
+	v := proto.UserCapacity{UsedCPU: u.cpu, UsedMemoryMB: u.memory, FreeCPU: max(0, l.cpu), FreeMemoryMB: max(0, l.memory)}
 	if limits.CPU > 0 {
 		v.FreeCPU = min(v.FreeCPU, max(0, limits.CPU-u.cpu))
 	}
@@ -62,6 +83,17 @@ func (l *Ledger) Reserve(uid string, m proto.Mode, r proto.Resources, limits sto
 	if !l.fits(uid, m, r, limits) {
 		return nil
 	}
+	return l.reserve(uid, m, r)
+}
+
+// Existing processes must be counted even if the new limits are lower.
+func (l *Ledger) ReserveReattached(uid string, m proto.Mode, r proto.Resources) *Reservation {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.reserve(uid, m, r)
+}
+
+func (l *Ledger) reserve(uid string, m proto.Mode, r proto.Resources) *Reservation {
 	l.reserved++
 	l.cpu -= r.CPU
 	l.memory -= r.MemoryMB

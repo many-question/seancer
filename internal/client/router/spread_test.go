@@ -638,3 +638,80 @@ func TestTieredQuoteRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestDrainRouting(t *testing.T) {
+	ctx := t.Context()
+	r, a, _ := fixture(t)
+	a.info.Draining = true
+	a.info.DrainReason = "upgrade"
+	req := request()
+	p, e := r.Plan(ctx, req)
+	check(t, e, 0, "")
+	if p.Server != "bb" || p.Candidates[0].Excluded != "draining" || p.Candidates[0].Detail != "upgrade" || len(a.quotes) != 0 {
+		t.Fatal(p)
+	}
+	req.Route.Server = "aa"
+	_, e = r.Plan(ctx, req)
+	check(t, e, 3, "draining")
+	sr, h, _ := spreadFixture(t, 2)
+	h[0].info.Draining = true
+	_, e = sr.Run(ctx, workflow(4))
+	check(t, e, 0, "")
+	if len(h[0].bodies) != 0 || len(h[0].quotes) != 0 || len(h[1].bodies) != 1 {
+		t.Fatal("spread selected draining node")
+	}
+}
+
+func TestDrainAfterQuote(t *testing.T) {
+	ctx := t.Context()
+	busy := func([]byte, int) (int, any) {
+		return 503, proto.ErrorResponse{Error: proto.RequestError{Code: proto.Busy, Message: "server is draining: upgrade"}}
+	}
+	r, a, b := fixture(t)
+	a.submit = busy
+	_, err := r.Run(ctx, request())
+	check(t, err, 0, "")
+	if len(a.bodies) != 1 || len(b.bodies) != 1 {
+		t.Fatal("missing failover")
+	}
+	for _, i := range []int{0, 1} {
+		sr, h, _ := spreadFixture(t, 2)
+		h[i].submit = busy
+		req := workflow(4)
+		res, err := sr.Run(ctx, req)
+		check(t, err, 0, "")
+		if len(res.Handles) != 4 || len(h[i].bodies) != 1 || len(h[1-i].bodies) != i+1 {
+			t.Fatal(res)
+		}
+		for _, handle := range res.Handles {
+			p, e := sr.Explain(ctx, handle)
+			check(t, e, 0, "")
+			if !strings.HasPrefix(handle, p.Server+"/") || p.Server == h[i].info.InstanceID {
+				t.Fatal(handle, p)
+			}
+		}
+		_, err = sr.Run(ctx, req)
+		check(t, err, 0, "")
+		if len(h[1-i].bodies) != i+1 {
+			t.Fatal("duplicate POST")
+		}
+	}
+}
+
+func TestSpreadDrainReplanUploadFailure(t *testing.T) {
+	r, h, _ := spreadFixture(t, 2)
+	req := workflow(2)
+	file := filepath.Join(t.TempDir(), "input")
+	if err := os.WriteFile(file, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req.Tasks["task01"] = proto.TaskRequest{Kind: "sim", Inputs: map[string]proto.InputRef{"x": {File: file}}}
+	h[1].submit = func([]byte, int) (int, any) {
+		h[0].uploadFail.Store(true)
+		return 503, proto.ErrorResponse{Error: proto.RequestError{Code: proto.Busy, Message: "server is draining"}}
+	}
+	res, err := r.Run(t.Context(), req)
+	if err == nil || res.FailedServer != "aa" || h[0].puts.Load() != 1 || len(res.Handles) != 1 || len(res.Pending) != 1 {
+		t.Fatal(res, err)
+	}
+}

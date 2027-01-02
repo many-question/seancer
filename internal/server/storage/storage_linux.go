@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unicode"
 	"unicode/utf8"
@@ -26,14 +27,19 @@ var (
 type Files struct {
 	db         *store.Store
 	root       string
-	maxUpload  int64
+	maxUpload  atomic.Int64
 	locks      sync.Map
 	uploads    sync.Map     // operation IDs registered before the stage is created
 	checkpoint func(string) // optional crash-test probe
 }
 
 func New(db *store.Store, root string, maxUpload int64) *Files {
-	return &Files{db: db, root: root, maxUpload: maxUpload}
+	s := &Files{db: db, root: root}
+	s.SetUploadLimit(maxUpload)
+	return s
+}
+func (s *Files) SetUploadLimit(limit int64) {
+	s.maxUpload.Store(limit)
 }
 
 func syncDir(r *os.Root, dirs ...string) error {

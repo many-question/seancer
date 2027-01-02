@@ -116,14 +116,17 @@ All commands accept leading global flags `[--fleet <PATH>]` and `[--json]` (plus
 
 ---
 
-## 4. Graceful Stop, Upgrades, and Node Migration
+## 4. Live upgrades, shutdown and migration
 
-- **Graceful Stop and Binary Upgrades**:
-  - `systemctl stop seancerd` (sending `SIGTERM`) stops accepting new connections, allows up to `30s` to drain in-flight HTTP requests, flushes a final billing heartbeat (`db.Tick`), and exits cleanly.
-  - Note: in single-node `LocalBackend` mode, on restart the server cleanly marks local tasks that were `running` (or in the `dispatching` critical section) before shutdown as `failed` (`code: "system_error"`, `retryable: true`), while preserving `queued` (`dispatch_state = "none"`) tasks to resume scheduling after restart. Before upgrading, inspect `seancerd admin --config ... status` and prefer rolling restarts when `running=0`.
-- **Backup and Migration Hard Rules**:
-  - **In-Place Expansion / Migration Keeping Identity**: stop `seancerd`, then copy the entire `data_root` (including `<data_root>/instance_id`, `db/seancer.sqlite3*`, and `users/`) intact to the new disk or host. If `server.db_path` is explicitly configured outside `data_root`, migrate that SQLite database along with its sibling `-wal`/`-shm` files too. Clients see the identical `instance_id` and seamlessly continue using existing task handles and caches.
-  - **Clean Wipe and Rebuild as a New Node**: if you delete the database and historical files to initialize from scratch, you must also delete `<data_root>/instance_id` so the server generates a brand-new UUID, ensuring clients clearly receive `instance_changed` instead of sending old task handles to an empty database.
+For same-host upgrades, keep the service account, data root, database and cgroup layout unchanged. Install `KillMode=process` and follow the [delegation layout](server-config.md) for the installed systemd version. Drain first when upgrading from a daemon without detached shims.
+
+- A released shim with verified process identity is adopted with its original deadline, reservations, token and input leases.
+- A job that finished offline is settled from its matching receipt. Compute time stops at completion. The local wallet posts the charge at recovery.
+- Lost or legacy shims without a valid receipt, including after a host reboot, fall back to retryable `system_error` at the last heartbeat. Undispatched jobs stay queued.
+
+For backups or migration, first run `seancerd admin --config /etc/seancer/server.toml drain on`. Wait for `admin status` to show `running=0` and `queued=0`, resolving long-lived services as needed. Stop the daemon and confirm no task shims remain before copying any files. A service stop alone leaves shims running.
+
+Copy the entire `data_root` including `instance_id`, user trees and SQLite files. If `server.db_path` is external, also copy that database and its matching WAL and SHM files. Keep the source offline, verify the destination identity and data, then use `drain off`. For a fresh node use a fresh database and data root.
 
 ---
 

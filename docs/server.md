@@ -148,7 +148,7 @@ The server strictly moves all unbounded slow I/O (recursive hard-linking, snapsh
   - Index: `idx_api_keys_user (user_id)`.
 - **`task_tokens` (temporary `SEANCER_TOKEN` for server-side user programs)**:
   - `token_sha256 TEXT PRIMARY KEY`, `task_id TEXT NOT NULL UNIQUE REFERENCES tasks(task_id)`, `user_id TEXT NOT NULL REFERENCES users(user_id)`, `created_at TEXT NOT NULL`.
-  - Scope is permanently marked `is_task_token = true` (prohibiting `POST /v1/purge`); the corresponding row is physically deleted immediately when the task enters a terminal state or during server restart recovery for instant revocation.
+  - Scope is permanently marked `is_task_token = true` (prohibiting `POST /v1/purge`); the corresponding row is physically deleted immediately when the task enters a terminal state, and preserved across live restart adoption.
 
 #### (4) `quotes` (Price Quotes)
 
@@ -497,10 +497,10 @@ The scheduler drives underlying execution environments through a unified `Backen
    - Scans only ready tasks satisfying `state == 'queued' AND unsatisfied_deps == 0 AND dispatch_state == 'none'`, dequeuing via "per-user Round-Robin + per-user FIFO by `task_seq`".
    - **Per-task lock serializing dispatch and conditional cancel (`cancel?if_version=1`)**: Both scheduler dispatch of task $T$ and API `cancel` handling for $T$ must hold `task_lock[T]`:
      - If `cancel?if_version=1` acquires `task_lock[T]` first: `dispatch_state == 'none'`, proving no process was ever spawned; a short transaction transitions the task to `canceled` (`version = 2, started_at = null`), refunds the quote, and returns `200`.
-     - If the scheduler acquires `task_lock[T]` first: a short transaction sets `dispatch_state = 'dispatching', dispatch_id = 'dsp_...'` → unpacks outside the transaction and spawns the local launch wrapper child process → the wrapper establishes its own process group `setpgid(0, 0)` and resource limits, atomically writes and `fsync`s `{dispatch_id, task_id, pid, pgid, proc_start_ticks}` to `_internal/runs/<dispatch_id>.json`, and then blocks on an anonymous readiness pipe `ready_pipe` (with `O_CLOEXEC`) **without executing `execve` yet** → the server commits a short write transaction advancing the task to `state = 'running', version = 2, started_at = now, dispatch_state = 'dispatched', backend_ref = '<pid>:<pgid>:<proc_start_ticks>'` → the server writes a go-ahead byte to `ready_pipe` releasing the wrapper to `execve` the target program, and finally releases `task_lock[T]`.
+     - If the scheduler acquires `task_lock[T]` first: a short transaction sets `dispatch_state = 'dispatching', dispatch_id = 'dsp_...'` → unpacks outside the transaction and spawns the local launch wrapper child process → the wrapper starts in its own session (`setsid()`) with process group and resource limits, atomically writes and `fsync`s `{dispatch_id, task_id, pid, pgid, proc_start_ticks}` to `_internal/runs/<dispatch_id>.json`, and then blocks on an anonymous readiness pipe `ready_pipe` (with `O_CLOEXEC`) **without executing `execve` yet** → the server commits a short write transaction advancing the task to `state = 'running', version = 2, started_at = now, dispatch_state = 'dispatched', backend_ref = '<pid>:<pgid>:<proc_start_ticks>'` → the server writes a go-ahead byte to `ready_pipe` releasing the wrapper, which persists `released: true`, spawns and supervises the target program, and finally releases `task_lock[T]`.
      - Any `cancel?if_version=1` acquiring `task_lock[T]` immediately afterward observes `version == 2 != 1` and deterministically returns `409 conflict` (`reason: "version_mismatch"`) with the latest task object. If the server crashes before committing the `running` transaction, `ready_pipe` closes with the parent and yields 0-byte EOF, causing the wrapper child to self-terminate immediately without ever running user code!
 4. **Linux platform isolation, exact `rlimit` semantics, and runtime/memory enforcement**:
-   - Platform-specific syscalls (`Setpgid`, `setrlimit`, `/proc` sampling, Mount Namespace) are isolated in `*_linux.go` files. All `rlimit` settings are **applied solely to the child process inside the launch wrapper right before `execve`**, never altering the `seancerd` daemon's own limits.
+   - Platform-specific syscalls (`Setsid`, `setrlimit`, `/proc` sampling, Mount Namespace) are isolated in `*_linux.go` files. All `rlimit` settings are **applied solely to the child process inside the launch wrapper right before `execve`**, never altering the `seancerd` daemon's own limits.
    - **Critical `RLIMIT_CPU` vs. `RLIMIT_AS` engineering boundary**:
      - `RLIMIT_CPU` caps cumulative user+kernel CPU seconds (set to `cpu * max_runtime_s + grace margin`), while wall-clock timeout `max_runtime_s` is monitored independently via the server's monotonic clock.
      - **`RLIMIT_AS` caps virtual address space rather than physical resident memory (RSS)**: The Go runtime (e.g., the built-in `echo` child process) and many modern tools map and reserve hundreds of MiB to several GiB of virtual address space metadata during startup even when actual physical RSS is only a few MiB. **Therefore, under the `basic` profile, `RLIMIT_AS` must never be set equal to a small `memory_mb` (such as `128 MiB`) for Go child processes and similar runtimes.** Under `basic`, `RLIMIT_AS` serves only as a loose runaway safety ceiling (or at least `max(4 GiB, 4 * memory_mb)` for known native tools), while a server monitor goroutine samples `/proc/<pid>/statm` across all child processes in the process group at high frequency (every `500ms–1s`) to track `peak_memory_mb` and actively kill the group if physical RSS exceeds `memory_mb`. **True kernel-enforced physical memory hard caps (`memory.max` + `memory.swap.max = 0`, synchronously enforced by the kernel OOM killer) are provided by `cgroups v2` under the enhanced `cgroup_bwrap` profile.**
@@ -617,7 +617,7 @@ Task kinds executing custom user code (such as `py.run`, with `grant_task_token 
 |---|---|---|
 | **Scope & Admission Red Line** | **Provides no security isolation for multi-user or untrusted code on the same host** (processes share the OS service UID and can theoretically signal each other, access UID-readable paths, or change permissions). **Suitable only for dev/CI functional testing or fully controlled fixed-CLI EDA wrappers; registering arbitrary user-code kinds like `py.run` under this profile is strictly forbidden** | **Mandatory admission profile for multi-user production and enabling `py.run`**. At startup, the server automatically verifies writable `cgroups v2` delegation and working `EROFS` enforcement under `bubblewrap`/two-step read-only mounts; refuses to enable user-program kinds if self-checks fail |
 | **Filesystem & Input View** | Dedicated working directory `home/<kind>/<task_id>/`; `_internal/` lies outside `home/`; `data/` and terminal directories are `chmod` read-only (protects against accidental writes by trusted tools only, not a security sandbox) | Isolated Mount/PID/IPC Namespaces (`bubblewrap`): read-only rootfs, private `/tmp`, kernel-enforced read-only `SEANCER_HOME`, and **on-demand read-only mounts of only this task's own pinned inputs** (all of `_internal/` is completely invisible) |
-| **CPU / Physical Memory / Runtime** | Independent process group (`setpgid`) + monotonic timeout `SIGTERM → SIGKILL`; child wrapper sets `RLIMIT_CPU` and `RLIMIT_NOFILE`; periodic `/proc` sampling of process-group physical RSS kills on exceeding `memory_mb` (`RLIMIT_AS` set only as a loose safety ceiling to avoid breaking Go runtime virtual memory reservations) | Per-task Linux `cgroups v2` sub-cgroup: kernel-enforced physical memory hard limit `memory.max` + `memory.swap.max = 0`, `cpu.max`, with accurate `cpu_s` and peak memory read directly from `cpu.stat` / `memory.peak` |
+| **CPU / Physical Memory / Runtime** | Independent process group (`setsid`) + monotonic timeout `SIGTERM → SIGKILL`; child wrapper sets `RLIMIT_CPU` and `RLIMIT_NOFILE`; periodic `/proc` sampling of process-group physical RSS kills on exceeding `memory_mb` (`RLIMIT_AS` set only as a loose safety ceiling to avoid breaking Go runtime virtual memory reservations) | Per-task Linux `cgroups v2` sub-cgroup: kernel-enforced physical memory hard limit `memory.max` + `memory.swap.max = 0`, `cpu.max`, with accurate `cpu_s` and peak memory read directly from `cpu.stat` / `memory.peak` |
 | **Fork Bomb Protection** | `RLIMIT_NPROC` caps total processes/threads across the service UID | `cgroups v2` `pids.max` enforces an exact **per-task** hard cap on total processes/threads with zero cross-task interference |
 | **EDA License & Network** | `service` mode forbids kinds with license dependencies and strips `*_LICENSE_FILE` env vars; relies on host firewall | Combined with Network Namespace (or eBPF/nftables rules): user-program sandboxes may connect only to internal `SEANCER_URL`, blocking arbitrary internet egress, lateral internal scanning, and `service` connections to FlexLM ports |
 
@@ -680,6 +680,46 @@ Set `[server] cluster_wallet = true` explicitly on both the entry gateway and ev
 
 ## 9. Server Restart, Failure Recovery, and Background Cleanup
 
+### Live configuration and maintenance
+
+Run these commands with the service account and its environment. Install the updated unit and run `systemctl daemon-reload` once to enable `ExecReload`.
+
+```sh
+seancerd admin check --config /etc/seancer/server.toml
+systemctl reload seancerd
+journalctl -u seancerd -n 20
+```
+
+`check` validates the file and kind manifests and prints JSON with the kind names and resource count. It opens no database, takes no service lock and runs no sandbox probe or catalog command. The service handles SIGHUP asynchronously. Check the journal for acceptance or rejection. On failure it keeps serving the old configuration and registry. Restore the on-disk files too, since admin commands and the next startup read them.
+
+Reload can replace the node name, resources, manifest directories and manifests, limits, retention, quotes, prices and tiers, active budget amounts and period, relay list, gateway key and user creation policy. Backend capacity, kill grace and PID limits are also reloadable. Reservations survive a capacity cut and new work waits for room. Existing quotes keep their rates. Storage settles at the old rate before the new rate takes effect. Changed wallet sources restart their polling, and unchanged sources keep running.
+
+Restart for any other `server` setting, `price.unit`, budget activation or `refill_anchor`, `gateway.enabled`, backend type, isolation, cgroup root or bwrap path, or `kinds.enable_builtin_py_run`. Reload rejects a missing or changed kind version while jobs using it remain queued. After a capacity cut, jobs too large for the node stay queued without blocking smaller jobs.
+
+SIGHUP can rotate inline gateway keys or switch to another variable already in the daemon environment. Restart the service to pick up changed values in a systemd `EnvironmentFile`.
+
+```sh
+seancerd admin --config /etc/seancer/server.toml drain on --reason "planned upgrade"
+seancerd admin --config /etc/seancer/server.toml status
+# Wait for active_tasks=0, upgrade, restart and verify the node.
+seancerd admin --config /etc/seancer/server.toml drain off
+```
+
+Drain takes effect immediately and survives restarts via `server_meta` keys `draining` and `drain_reason`. Use at most 256 characters without control characters in the public reason. Already accepted jobs continue, including queued jobs. Long-lived services may need explicit cancellation. A draining gateway still forwards requests to workers.
+
+### Restarting with active jobs
+
+Install `KillMode=process` with `Delegate=yes` and run `systemctl daemon-reload` before a rolling upgrade. This stops only the daemon. Task shims stay in their own sessions and, with cgroup isolation, in sibling task groups. An intentional service stop also leaves tasks running. Use drain and wait for zero active tasks when a full stop is required.
+
+For live restarts with `cgroup_bwrap`, choose one layout in the service template.
+
+- On systemd 254 or newer, set `DelegateSubgroup=daemon` with `Delegate=yes` and leave `backend.cgroup_root` empty. The daemon starts in the leaf and uses its delegated parent for task groups.
+- On older systems (including systemd 249 and 252), enable the template's `Slice=seancer.slice` and privileged `ExecStartPre=+` lines and set `backend.cgroup_root = "/sys/fs/cgroup/seancer.slice/tasks"`. Use a dedicated slice for this service only. The pre-start command enables controllers in the sibling task subtree and grants the service account migration rights via the common ancestor's `cgroup.procs`. Keep the service cgroup itself a leaf. Reserve `seancer-*` under the task root for this daemon. Recovery removes abandoned task groups there.
+
+With an empty root and no `DelegateSubgroup`, drain fully before restarting. Live task groups can prevent systemd from starting the new daemon in the service root (status `219/CGROUP`). Drain before changing layouts and run `systemctl daemon-reload` after updating the unit.
+
+Keep the same service account, data root, database, host and isolation settings. Replace the binary atomically. On SIGTERM or SIGINT the daemon closes HTTP, lets launches finish, detaches monitors and records a final heartbeat. The new daemon adopts surviving jobs before admitting more work. Allow a short retry window for HTTP and relays (often 1–2 seconds, longer during recovery). Retry uncertain submissions with the original request ID and body. Drain before the first upgrade from an older release without shims.
+
 ### 9.1 Startup Recovery Order (Replay FS Log First, Then Verify Tasks and Clean Trash)
 
 Upon startup and **before binding the external HTTP listening port**, the server executes crash recovery strictly in the following **5 sequential steps**:
@@ -692,14 +732,11 @@ Upon startup and **before binding the external HTTP listening port**, the server
      - `delete_task_dir` / `clear_task_outputs`: if the original task directory still exists, move it into `_internal/trash/` (and recreate an empty task directory in place for `clear_task_outputs`);
      - `commit_pin_stage`: if staged `_internal/tmp/pin_*` or `defer_*` still exists, atomically `rename` it to `_internal/pinned/<task_id>/...`.
    - Delete each `pending_fs_ops` row once its replay and `fsync` complete. **No cleanup of `_internal/tmp/`, `_internal/stage/`, or `_internal/trash/` may run before this entire step finishes!**
-3. **Clean uncommitted temporary remnants and revoke runtime tokens**: Once `pending_fs_ops` has been drained in Step 2, any remaining files in `users/*/_internal/tmp/` and `_internal/stage/` are guaranteed to be orphan artifacts from uncommitted pre-crash transactions and are safely removed physically. Clear `task_tokens` to revoke all leftover `SEANCER_TOKEN` credentials.
-4. **Verify execution identities and recover non-terminal tasks**:
-   - First settle storage cost for all users from `storage_settled_at` to `T_boot` using persisted `used_bytes` (on-disk files continued consuming space during downtime).
-   - Scan all tasks with `is_deleted == 0 AND state IN ('queued', 'running')`:
-     - **`LocalBackend` mode**:
-       - For any task with `_internal/runs/<dispatch_id>.json` or `backend_ref`, read kernel `/proc/<pid>/stat` and compare process start clock ticks `proc_start_ticks`: if matched, the original task process group is still alive on the host—send `SIGKILL` to `-pgid` to reap it completely and delete `<dispatch_id>.json` (if ticks do not match, the PID was recycled by an unrelated process; never send a signal!).
-       - **Leftover `running` tasks, as well as tasks in `state == 'queued'` with `dispatch_state IN ('dispatching', 'dispatched')` that crashed inside the dispatch critical section**: for any task in `dispatching` with empty `backend_ref` or lacking proof that user code never executed, **strictly prohibit re-dispatching as `queued` (preventing double execution) and strictly prohibit refunding the quote as "unstarted"!** Run an out-of-transaction **final output directory byte scan** for every such interrupted task; inside the recovery transaction, seal its compute execution segment at `min(T_boot, max(last_resumed_at, T_hb))` (never charging server downtime gaps as compute time), uniformly mark **`state = 'failed'`** (`version = version + 1`, `dispatch_state = 'none'`, `ended_at = T_boot`, `error = {"code": "system_error", "message": "Task interrupted during execution or dispatch due to server restart", "retryable": true}`, no quote refund), update final `visible_output_bytes`, release input references via `pinned_input_blobs`, emit `task.state` events (except `call`), and **normally trigger `parent` child cascade cancellation and `after` downstream `upstream_failed` (where children and downstream tasks in `dispatch_state == 'none'` that never started still receive their normal quote refunds)**.
-       - **Only tasks satisfying `state == 'queued' AND dispatch_state == 'none'`** (and unaffected by the cascades above) are confirmed never to have entered dispatch; retain them in `queued` (`version` unchanged) and reload them into the in-memory scheduler queue.
+3. Remove abandoned staging and temporary files. Preserve the registration, receipt, input pins and tokens until each dispatch has been classified.
+4. Settle storage through boot time. Reconcile local tasks using `_internal/runs/<dispatch_id>.json`, the saved backend reference and the optional `<dispatch_id>.exit.json` receipt.
+     - A matching receipt records completion time, exit status, timeout and usage. Settle the existing compute segment at the recorded finish time bounded by task start and recovery time. Finalize adapter outputs, release inputs and tokens and resolve dependencies. Compute duration ends at the actual completion time. The local wallet posts the charge during recovery, using the refill policy at settlement. Event retention also uses the insertion time.
+     - A released shim with matching task ID, dispatch ID, PID, process group and start ticks keeps its open compute segment, token, unpacked input leases and capacity reservation. Resume monitoring against the original deadline. A smaller configured capacity can temporarily leave no free slots.
+     - Interrupt incomplete dispatches and missing or legacy shims with retryable `system_error`. Charge through the last heartbeat bounded by start and boot time. Never resubmit uncertain work. Host reboots cannot preserve running processes. Undispatched queued jobs remain queued.
      - **`ClusterBackend` mode**: Reconcile `(dispatch_id, backend_ref)` against LSF/Slurm and shared storage `_internal/runs/<dispatch_id>.json`—re-adopt jobs still queued/running in the cluster; run final output scans and finalize terminal states/cascades for jobs that finished during downtime; mark `call` tasks, cluster-lost jobs, and jobs stuck in `dispatching` without definitive unstarted proof as `failed` with `system_error` (`retryable: true`, no quote refund).
 5. **Start background cleanup and heartbeat**: Verify per-user `used_bytes` component consistency, enqueue residual `_internal/trash/` directories for asynchronous `Janitor` reclamation, write a fresh `server_meta.last_heartbeat_at = now`, start the heartbeat and run isolation profile self-checks, and only once everything passes bind and open external HTTP listening.
 

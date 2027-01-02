@@ -352,6 +352,10 @@ Every submission output includes `placement`, recording which server was selecte
 - **Server-to-server data channels**: Cross-server data currently passes through the client.
 - **Central gateway**: For global fair scheduling. A gateway exposes the same protocol externally and appears to the client as just another server, so adding one later requires no client changes.
 
+### Draining nodes
+
+`plan`, `run` and `--spread` exclude draining nodes and show the operator's reason. A gateway may still route to its workers. Explicit targets and locality constraints remain binding. If a node starts draining after planning, a definite drain rejection permits a fresh run to reassign pending work. Accepted tasks retain their handles. Recovery of an uncertain submission replays the frozen request on its original node.
+
 ## 5. Configuration
 
 ### 5.1 File Locations and Merge Order

@@ -39,7 +39,8 @@ func (s *Files) stage(r *os.Root, o *operation, f *proto.File, body io.Reader, b
 	}
 	defer tmp.Close()
 	h := sha256.New()
-	limit := min(s.maxUpload, budget)
+	upload := s.maxUpload.Load()
+	limit := min(upload, budget)
 	f.SizeBytes, err = io.Copy(io.MultiWriter(tmp, h), io.LimitReader(body, limit))
 	if err != nil {
 		return err
@@ -47,7 +48,7 @@ func (s *Files) stage(r *os.Root, o *operation, f *proto.File, body io.Reader, b
 	if f.SizeBytes == limit {
 		var extra [1]byte
 		if _, err = io.ReadFull(body, extra[:]); err == nil {
-			if limit == s.maxUpload {
+			if limit == upload {
 				return TooLarge
 			}
 			return Full

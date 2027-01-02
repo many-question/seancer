@@ -31,6 +31,16 @@ func (i identity) ref() string { return fmt.Sprintf("%d:%d:%d", i.PID, i.PGID, i
 
 // Re-exec the trusted dispatch wrapper and namespace helper, including in tests.
 func MaybeRunWrapper() {
+	if len(os.Args) == 2 && os.Args[1] == "--internal-task" && os.Getenv("SEANCER_WRAPPER") == "1" {
+		var s Spec
+		if json.NewDecoder(os.Stdin).Decode(&s) != nil {
+			os.Exit(1)
+		}
+		if execute(s, filepath.Dir(filepath.Dir(s.Dir))) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--internal-sandbox" && os.Getenv("SEANCER_WRAPPER") == "1" {
 		if err := sandbox(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -54,9 +64,7 @@ func wrapper() error {
 	if err := json.NewDecoder(os.Stdin).Decode(&s); err != nil {
 		return err
 	}
-	if err := syscall.Setpgid(0, 0); err != nil {
-		return err
-	}
+	os.Stdin.Close()
 	r := s.Resources
 	for resource, n := range map[int]uint64{
 		syscall.RLIMIT_CPU: uint64(r.CPU*r.MaxRuntimeS) + 5,
@@ -70,48 +78,28 @@ func wrapper() error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.RunFile), ".run-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(id)
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err = os.Rename(f.Name(), s.RunFile); err != nil {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(s.RunFile))
-	if err != nil {
-		return err
-	}
-	err = dir.Sync()
-	dir.Close()
-	if err != nil {
+	if err = publish(s.RunFile, id); err != nil {
 		return err
 	}
 	if _, err = ack.Write([]byte{1}); err != nil {
 		return err
 	}
-	ack.Close()
 	var b [1]byte
 	_, err = io.ReadFull(ready, b[:])
 	ready.Close()
 	if err != nil || b[0] != 1 {
 		return errors.New("dispatch aborted")
 	}
-	if s.Sandbox {
-		return isolate(s, false)
+	// Only a released shim may be adopted. A legacy wrapper or an aborted
+	// handshake has no such marker, even if its PID still exists.
+	if err = publish(s.RunFile, registration{id, true}); err != nil {
+		return err
 	}
-	return execute(s, filepath.Dir(filepath.Dir(s.Dir)))
+	if _, err = ack.Write([]byte{1}); err != nil {
+		return err
+	}
+	ack.Close()
+	return supervise(s, id)
 }
 
 func stat(pid int) []string {
@@ -124,7 +112,7 @@ func stat(pid int) []string {
 }
 func current(pid int, dispatch, task string) (identity, error) {
 	v := stat(pid)
-	if len(v) < 20 {
+	if len(v) < 20 || v[0] == "Z" || v[0] == "X" {
 		return identity{}, errors.New("missing process identity")
 	}
 	group, err := strconv.Atoi(v[2])
@@ -136,11 +124,19 @@ func current(pid int, dispatch, task string) (identity, error) {
 }
 
 type LocalBackend struct {
+	settings    sync.RWMutex
 	Grace       time.Duration
 	root, bwrap string
 	pids        int64
 	active      sync.Map // dispatch ID -> *process
 }
+
+func (l *LocalBackend) SetLimits(grace time.Duration, pids int64) {
+	l.settings.Lock()
+	defer l.settings.Unlock()
+	l.Grace, l.pids = grace, pids
+}
+
 type process struct {
 	pid     int
 	ref     string
@@ -190,6 +186,8 @@ func (l *LocalBackend) Start(s Spec) (Run, error) {
 		s.Env = append(inherited, s.Env...)
 	}
 	g := l.taskGroup(s.DispatchID)
+	s.Cgroup = string(g)
+	s.Grace = l.grace()
 	if g != "" {
 		if err := os.Mkdir(string(g), 0700); err != nil {
 			return run, err
@@ -199,7 +197,10 @@ func (l *LocalBackend) Start(s Spec) (Run, error) {
 				g.remove()
 			}
 		}()
-		if err := g.limits(s.Resources, l.pids); err != nil {
+		l.settings.RLock()
+		pids := l.pids
+		l.settings.RUnlock()
+		if err := g.limits(s.Resources, pids); err != nil {
 			return run, err
 		}
 	}
@@ -233,15 +234,18 @@ func (l *LocalBackend) Start(s Spec) (Run, error) {
 		release.Close()
 		return run, err
 	}
-	defer ack.Close()
+	defer func() {
+		if run.Release == nil {
+			ack.Close()
+		}
+	}()
 	defer notify.Close()
 	cmd := exec.Command(exe, "--internal-wrapper")
-	var out bytes.Buffer
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdin = bytes.NewReader(data)
-	cmd.Stdout = &out
-	cmd.Stderr = os.Stderr
 	cmd.Dir = s.Dir
-	cmd.Env = []string{"SEANCER_WRAPPER=1", "SEANCER_TASK_ID=" + s.TaskID}
+	// Race builds otherwise add an artificial second to every shim exit.
+	cmd.Env = []string{"SEANCER_WRAPPER=1", "SEANCER_TASK_ID=" + s.TaskID, "GORACE=atexit_sleep_ms=0"}
 	cmd.ExtraFiles = []*os.File{ready, notify}
 	if err = cmd.Start(); err != nil {
 		release.Close()
@@ -269,39 +273,21 @@ func (l *LocalBackend) Start(s Spec) (Run, error) {
 	}
 	p := &process{pid: pid, ref: h.Ref, exited: make(chan struct{})}
 	l.active.Store(s.DispatchID, p)
-	done := make(chan Exit, 1)
-	go func() {
-		exit := Exit{Err: cmd.Wait()}
-		var backendErr error
-		if s.Sandbox && s.Bwrap == "" {
-			os.Remove(s.RunFile + ".ns")
-		}
-		p.mu.Lock()
-		if g != "" {
-			killErr := g.kill()
-			usage, sampleErr := g.usage()
-			p.merge(usage)
-			backendErr = errors.Join(killErr, sampleErr)
-		} else if state := cmd.ProcessState; state != nil {
-			p.usage.CPUSeconds = max(p.usage.CPUSeconds, (state.UserTime() + state.SystemTime()).Seconds())
-			rss := state.SysUsage().(*syscall.Rusage).Maxrss
-			p.usage.PeakMB = max(p.usage.PeakMB, (rss+1023)/1024)
-		}
-		exit.finalize(s, out.Bytes(), backendErr)
-		exit.Usage = p.usage
-		close(p.exited)
-		p.mu.Unlock()
-		done <- exit
-	}()
+	run.TimeoutGrace = s.Grace
+	run.Done = l.watch(h, p, s, cmd)
 	run.Handle = h
-	run.Done = done
 	run.Release = func(start bool) error {
 		defer release.Close()
+		defer ack.Close()
 		if !start {
 			return nil
 		}
 		p.started = time.Now()
-		_, err := release.Write([]byte{1})
+		if _, err := release.Write([]byte{1}); err != nil {
+			return err
+		}
+		// The registration must be durable before shutdown may detach us.
+		_, err := io.ReadFull(ack, b[:])
 		return err
 	}
 	return run, nil
@@ -353,7 +339,7 @@ func (l *LocalBackend) Cancel(h Handle, _ Condition) Stop {
 			// Wait may have reaped the child just before publishing its usage.
 			select {
 			case <-p.exited:
-			case <-time.After(100 * time.Millisecond):
+			case <-time.After(300 * time.Millisecond):
 				return Stop{}
 			}
 		} else {
@@ -379,8 +365,10 @@ func (l *LocalBackend) Cleanup(h Handle) error {
 	if v, ok := l.active.LoadAndDelete(h.DispatchID); ok {
 		p := v.(*process)
 		<-p.exited
-		if cur, err := current(p.pid, "", ""); err != nil || cur.ref() == p.ref {
-			syscall.Kill(-p.pid, syscall.SIGKILL)
+		if l.root == "" {
+			if err := sweepBasic(p.pid, p.ref); err != nil {
+				return err
+			}
 		}
 	}
 	if g := l.taskGroup(h.DispatchID); g != "" {
@@ -388,10 +376,7 @@ func (l *LocalBackend) Cleanup(h Handle) error {
 			return err
 		}
 	}
-	if err := os.Remove(h.RunFile); !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return removeRegistration(h.RunFile)
 }
 
 func (exit *Exit) finalize(s Spec, out []byte, backendErr error) {

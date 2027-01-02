@@ -24,10 +24,12 @@ import (
 
 const readySQL = `is_deleted=0 AND state='queued' AND unsatisfied_deps=0 AND dispatch_state='none'`
 
-// Filter permanently oversized tasks before selecting each user's FIFO head.
+// Filter oversized tasks before choosing each user's FIFO head. External
+// backends may accept jobs beyond local capacity, as in admission.
 const eligibleSQL = `SELECT task_seq,user_id,task_id,cpu,memory_mb,
  coalesce(max_cpu,?1) AS cpu_limit,coalesce(max_memory_mb,?2) AS mem_limit
  FROM tasks JOIN users USING(user_id) WHERE ` + readySQL + `
+ AND (?4 OR (cpu<=?5 AND memory_mb<=?6))
  AND (coalesce(max_cpu,?1)=0 OR cpu<=coalesce(max_cpu,?1))
  AND (coalesce(max_memory_mb,?2)=0 OR memory_mb<=coalesce(max_memory_mb,?2))
  AND NOT EXISTS(SELECT 1 FROM pending_fs_ops p WHERE p.user_id=tasks.user_id)`
@@ -40,10 +42,27 @@ func (a *Admission) Start(b backend.Backend) {
 	if a.SampleInterval <= 0 {
 		a.SampleInterval = 500 * time.Millisecond
 	}
+	// Make all handles cancellable before a finishing parent can cascade.
+	runs := make([]backend.Run, len(a.survivors))
+	for i, v := range a.survivors {
+		runs[i] = v.backend.Attach(v.h, v.spec)
+	}
+	for i, v := range a.survivors {
+		a.work.Go(func() { defer v.drop(); a.monitor(v.uid, v.t, v.spec.Dir, runs[i]) })
+		if v.cancel {
+			a.work.Go(func() { a.cancelChild(v.uid, v.t.ID) })
+		}
+	}
+	a.survivors = nil
 	a.work.Go(a.schedule)
 	a.work.Go(a.patrol)
 	a.signal()
 }
+func (a *Admission) Detach() {
+	a.detaching.Store(true)
+	a.Close()
+}
+
 func (a *Admission) Close() {
 	close(a.stop)
 	a.work.Wait()
@@ -91,6 +110,10 @@ func (a *Admission) schedule() {
 			if id == "" {
 				break
 			}
+			if a.detaching.Load() {
+				a.free(id)
+				return
+			}
 			last = uid
 			a.dispatch(uid, id)
 		}
@@ -101,6 +124,8 @@ func (a *Admission) schedule() {
 // wrapping once and skipping users whose head does not fit.
 func (a *Admission) next(last string) (string, string, error) {
 	var uid, id string
+	a.settings.RLock()
+	defer a.settings.RUnlock()
 	var slot *Reservation
 	err := a.db.ReadTx(context.Background(), func(tx *sql.Tx) error {
 		var err error
@@ -128,7 +153,7 @@ func (a *Admission) readyHead(tx *sql.Tx, last string, take func(string, proto.R
 	rows, err := tx.Query(`WITH eligible AS (`+eligibleSQL+`)
  SELECT user_id,task_id,cpu,memory_mb,cpu_limit,mem_limit FROM eligible
  WHERE task_seq IN (SELECT min(task_seq) FROM eligible GROUP BY user_id)
- ORDER BY user_id<=?3,user_id`, a.c.Limits.MaxUserCPU, a.c.Limits.MaxUserMemoryMB, last)
+ ORDER BY user_id<=?3,user_id`, a.c.Limits.MaxUserCPU, a.c.Limits.MaxUserMemoryMB, last, a.c.Backend.Type != "local", a.c.Backend.CPU, a.c.Backend.Memory)
 	if err != nil {
 		return "", err
 	}
@@ -204,9 +229,15 @@ func (a *Admission) launch(ctx context.Context, uid string, t proto.Task, unlock
 	if err == nil {
 		err = kinds.PrepareWorkspace(dir, t)
 	}
+	a.settings.RLock()
 	m, ok := a.registry.Lookup(t.Kind)
-	if err == nil && (!ok || m.GrantTaskToken && a.c.Server.InternalURL == "") {
-		err = errors.New("unavailable kind or missing internal_url")
+	internalURL := a.c.Server.InternalURL
+	a.settings.RUnlock()
+	mismatch := !ok || !sameVersion(m.Version, t.KindVersion)
+	if err == nil && mismatch {
+		err = errors.New("queued kind version unavailable")
+	} else if err == nil && m.GrantTaskToken && internalURL == "" {
+		err = errors.New("missing internal_url")
 	}
 	var token string
 	if m.GrantTaskToken {
@@ -234,9 +265,14 @@ func (a *Admission) launch(ctx context.Context, uid string, t proto.Task, unlock
 			refs, _ := json.Marshal(t.Inputs)
 			env = append(env, "SEANCER_INPUT_REFS="+string(refs))
 		}
+		var deadline time.Time
+		if t.StartedAt != nil {
+			deadline = t.StartedAt.Add(time.Duration(t.Resources.MaxRuntimeS) * time.Second)
+		}
 		run, err = a.backend.Start(backend.Spec{
-			Kind: t.Kind, Mode: t.Mode, Sandbox: m.RequiresSandbox, Exec: m.Exec, Env: env, AdapterDir: m.AdapterDir,
-			Token: token, URL: a.c.Server.InternalURL, TaskID: t.ID, DispatchID: h.DispatchID,
+			Deadline: deadline,
+			Kind:     t.Kind, Mode: t.Mode, Sandbox: m.RequiresSandbox, Exec: m.Exec, Env: env, AdapterDir: m.AdapterDir,
+			Token: token, URL: internalURL, TaskID: t.ID, DispatchID: h.DispatchID,
 			Dir: dir, RunFile: h.RunFile, Resources: t.Resources, Inputs: inputs, Entries: entries,
 		})
 	}
@@ -260,7 +296,9 @@ func (a *Admission) launch(ctx context.Context, uid string, t proto.Task, unlock
 		drop()
 	}
 	result := failure(proto.SystemError, "workspace or process startup failed")
-	if errors.Is(err, storage.InvalidInput) {
+	if mismatch {
+		result = failure(proto.SystemError, "queued kind version unavailable")
+	} else if errors.Is(err, storage.InvalidInput) {
 		result = failure(proto.InvalidInput, "missing or invalid input, live target or archive")
 	} else {
 		log.Printf("start %s: %v", t.ID, err)
@@ -318,7 +356,7 @@ func (a *Admission) progress(t proto.Task, dir string, h backend.Handle) bool {
 		return r
 	}, msg)
 	err := a.db.WriteTx(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec("UPDATE tasks SET message=?,cpu_s=?,peak_memory_mb=? WHERE task_id=? AND state='running'", msg, u.CPUSeconds, u.PeakMB, t.ID)
+		_, err := tx.Exec("UPDATE tasks SET message=?,cpu_s=max(coalesce(cpu_s,0),?),peak_memory_mb=max(coalesce(peak_memory_mb,0),?) WHERE task_id=? AND state='running'", msg, u.CPUSeconds, u.PeakMB, t.ID)
 		return err
 	})
 	if err != nil {
@@ -329,7 +367,13 @@ func (a *Admission) progress(t proto.Task, dir string, h backend.Handle) bool {
 
 func (a *Admission) monitor(uid string, t proto.Task, dir string, run backend.Run) {
 	ctx := context.Background()
-	timer := time.NewTimer(time.Duration(t.Resources.MaxRuntimeS)*time.Second - time.Since(*t.StartedAt))
+	deadline := t.StartedAt.Add(time.Duration(t.Resources.MaxRuntimeS) * time.Second)
+	// Do not interrupt a local worker flushing after the shim's TERM.
+	// Keep a watchdog for a stuck shim. Other backends retain the original timer.
+	if run.TimeoutGrace > 0 {
+		deadline = deadline.Add(run.TimeoutGrace + 250*time.Millisecond)
+	}
+	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	tick := time.NewTicker(a.SampleInterval)
 	defer tick.Stop()
@@ -341,6 +385,9 @@ watch:
 		case exit = <-run.Done:
 			break watch
 		case <-a.stop:
+			if a.detaching.Load() {
+				return
+			}
 			shutdown = true
 			break watch
 		case <-timer.C:
@@ -352,6 +399,9 @@ watch:
 				break watch
 			}
 		}
+	}
+	if a.detaching.Load() && (timeout || over) {
+		return
 	}
 	stoppedAt := store.Now()
 	key := requestKey{uid, t.ID}
@@ -365,20 +415,7 @@ watch:
 		exit = <-run.Done
 		stoppedAt = store.Now()
 	}
-	end := terminal{result: exit.Result, stop: backend.Stop{Usage: exit.Usage}, stoppedAt: stoppedAt}
-	switch {
-	case shutdown:
-		end.canceled = true
-	case over || exit.Usage.OOM || exit.Usage.PeakMB > t.Resources.MemoryMB:
-		end.result = failure(proto.LimitExceeded, "memory limit exceeded")
-	case timeout && t.Mode == proto.Service:
-		end.result = proto.Result{Verdict: proto.None}
-		end.message = "已到达运行时间上限"
-	case timeout:
-		end.result = failure(proto.LimitExceeded, "runtime limit exceeded")
-	case exit.Err != nil:
-		end.result = failure(proto.SystemError, t.Kind+" worker failed")
-	}
+	end := completion(t, exit, stoppedAt, timeout, shutdown, over)
 	// Retry only settlement. A concurrent cancellation may already have committed.
 	a.pending.Store(t.ID, end)
 	defer a.pending.Delete(t.ID)
@@ -484,4 +521,34 @@ func (a *Admission) stopTask(ctx context.Context, uid string, t proto.Task, vers
 		return end, errors.New("missing backend handle")
 	}
 	return end, nil
+}
+
+// Use the same settlement rules for a child, an adopted shim and an offline receipt.
+func completion(t proto.Task, exit backend.Exit, stoppedAt time.Time, timeout, shutdown, over bool) terminal {
+	if !exit.FinishedAt.IsZero() {
+		stoppedAt = exit.FinishedAt
+		if stoppedAt.Before(*t.StartedAt) {
+			stoppedAt = *t.StartedAt
+		}
+		if now := store.Now(); stoppedAt.After(now) {
+			stoppedAt = now
+		}
+		timeout = !stoppedAt.Before(t.StartedAt.Add(time.Duration(t.Resources.MaxRuntimeS) * time.Second))
+	}
+	timeout = timeout || exit.TimedOut
+	end := terminal{result: exit.Result, stop: backend.Stop{Usage: exit.Usage}, stoppedAt: stoppedAt, receipt: !exit.FinishedAt.IsZero()}
+	switch {
+	case shutdown:
+		end.canceled = true
+	case over || exit.Usage.OOM || exit.Usage.PeakMB > t.Resources.MemoryMB:
+		end.result = failure(proto.LimitExceeded, "memory limit exceeded")
+	case timeout && t.Mode == proto.Service:
+		end.result = proto.Result{Verdict: proto.None}
+		end.message = "已到达运行时间上限"
+	case timeout:
+		end.result = failure(proto.LimitExceeded, "runtime limit exceeded")
+	case exit.Err != nil:
+		end.result = failure(proto.SystemError, t.Kind+" worker failed")
+	}
+	return end
 }

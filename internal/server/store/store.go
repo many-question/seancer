@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,11 +24,13 @@ var schema string
 type Store struct {
 	*sqliteutil.Pool
 	InstanceID   string
+	generation   sync.RWMutex
+	mu           sync.RWMutex
 	DefaultQuota int64
 	Budget       config.Budget
 	Unit         string
 	Managed      bool
-	relays       map[string]bool
+	relays       map[string]string
 	meterUnit    string
 	gate         atomic.Pointer[GateSnapshot]
 }
@@ -96,7 +99,7 @@ func (s *Store) Start(ctx context.Context, price float64) error {
 			return err
 		}
 		// Recovery has finished. Existing users start full without back-billing.
-		if s.Budget.Enabled() {
+		if s.CurrentBudget().Enabled() {
 			if err := s.initWallets(tx, now); err != nil {
 				return err
 			}
@@ -104,14 +107,13 @@ func (s *Store) Start(ctx context.Context, price float64) error {
 		if err := s.settleAll(tx, now, true); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("DELETE FROM task_tokens"); err != nil {
+		if _, err := tx.Exec("DELETE FROM task_tokens WHERE task_id NOT IN (SELECT task_id FROM tasks WHERE state='running' AND is_deleted=0)"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE server_meta SET meta_value=? WHERE meta_key='storage_price_updated_at'
- AND (SELECT meta_value FROM server_meta WHERE meta_key='storage_price_per_gb_min')<>?`, Stamp(now), strconv.FormatFloat(price, 'g', -1, 64)); err != nil {
+		if err := setStoragePrice(tx, price, now); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE server_meta SET meta_value=? WHERE meta_key='storage_price_per_gb_min'", strconv.FormatFloat(price, 'g', -1, 64)); err != nil {
+		if err := advanceRunning(tx, now); err != nil {
 			return err
 		}
 		return heartbeat(tx, now)

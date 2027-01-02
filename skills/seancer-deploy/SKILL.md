@@ -71,6 +71,8 @@ sudo -u seancer seancerd admin --config /etc/seancer/server.toml status
 
 `admin` subcommands access SQLite concurrently with a running `seancerd serve` via WAL mode without contending for `serve.lock`. **Always run `admin` as the daemon's service account (`seancer`)**; otherwise `user create` creates `0700` user directories owned by `root` that `seancerd` cannot access.
 
+For live updates, run `seancerd admin check --config /etc/seancer/server.toml`, then `systemctl reload seancerd` and check the journal. For a full stop or the first upgrade from a legacy daemon use `seancer-ops drain on --node worker-a --reason "planned upgrade"`, wait for zero active tasks and verify the upgraded service before `seancer-ops drain off --node worker-a`. Drain persists across restarts.
+
 ### Step 4: Create Users, Issue API Keys, and Set Quotas
 
 ```bash
@@ -107,7 +109,7 @@ When multiple compute nodes sit inside a private network or behind a firewall, e
 Place a `manifest.json` (or `manifest.toml`) and wrapper script inside each subdirectory under `kinds.manifest_dirs` (see `adapters/examples/sim.spectre/`):
 
 - The task process's working directory is the task directory; read-only input path mappings are supplied via `SEANCER_INPUTS` (JSON), normalized parameters are written to `args.json` in the working directory, and stdout/stderr are automatically redirected to `<kind>.log`.
-- Before exiting, write optional `verdict`, `summary` (<= 64 KiB), and relative-path `outputs` to `result.json`, declare the manifest's `required_resources` in `server.toml`'s `[[resources]]`, and restart `seancerd`.
+- Before exiting, write optional `verdict`, `summary` (<= 64 KiB), and relative-path `outputs` to `result.json`, declare the manifest's `required_resources` in `server.toml`'s `[[resources]]`, and run `seancerd admin check` followed by `systemctl reload seancerd`.
 - **Calibre 2025.2 Trio (`adapters/layout.calibre-{drc,lvs,pex}`) Essentials**: declare `{type = "tool", name = "calibre", version = "2025.2"}` in `server.toml` and ensure `backend.total_memory_mb` / `limits.batch.memory_mb` cover default memory quotas (DRC `8192 MiB`, LVS/PEX `16384 MiB`); maintain the read-only site rule catalog `/etc/seancer/calibre-pdks.json` (`0640` `root:seancer`), configure an isolated local-disk `0700` `CALIBRE_WORK_ROOT` (**must never overlap `data_root` or any read-only rule tree**), and set `CALIBRE_ALLOW_CUSTOM_RULE` to `"false"` on locked-down multi-user nodes.
 
 ### Step 7: Agentless Multi-Node Fleet Operations with `seancer-ops` (Optional)
@@ -134,3 +136,7 @@ seancer-ops --fleet ./fleet.toml ui                                 # Launch loo
 
 - Complete `server.toml` field defaults and validation constraints, systemd/Nginx production templates, custom `manifest.json` adapter contract, and Calibre 2025.2 trio deployment spec: see [references/server-config.md](references/server-config.md)
 - Single-node `seancerd admin` commands, `seancer-ops` agentless multi-node SSH fleet operations (CLI / Web GUI), single-entry rollout checklist, graceful upgrades/backups, and troubleshooting manual: see [references/operations.md](references/operations.md)
+
+### Live binary upgrades
+
+With `KillMode=process` and `Delegate=yes` installed, use atomic binary replacement and restart one shim-aware daemon at a time. Keep its host, service account, cgroup layout and storage intact. Running shims are adopted and offline receipts are settled at completion time. Retry connections during the short restart window and verify progress before continuing. Host reboots and lost shims without receipts still interrupt tasks. Drain before those maintenance operations.

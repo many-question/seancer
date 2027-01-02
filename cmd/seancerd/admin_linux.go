@@ -34,7 +34,21 @@ func admin(ctx context.Context, c config.Config, db *store.Store, files *storage
 	if len(args) == 1 && args[0] == "status" {
 		return status(ctx, c, db)
 	}
-	usage := errors.New("admin: user credit NAME add|sub|set AMOUNT | user budget NAME [--cap N|default] [--refill-amount N|default] [--period-s N|default] | user show NAME | user limits NAME [--cpu N|default] [--memory-mb N|default] | user create NAME [--quota SIZE] | user enable/disable NAME | key create NAME [--desc TEXT] | key list NAME | key revoke ID_OR_PREFIX | quota set NAME SIZE_OR_DEFAULT | status")
+	if len(args) >= 2 && args[0] == "drain" {
+		d := store.Drain{Draining: args[1] == "on"}
+		switch {
+		case len(args) == 2 && (d.Draining || args[1] == "off"):
+		case d.Draining && len(args) == 4 && args[2] == "--reason":
+			d.Reason = args[3]
+		default:
+			return errors.New("usage: drain on [--reason TEXT] | drain off")
+		}
+		if err := db.SetDrain(ctx, d); err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(d)
+	}
+	usage := errors.New("admin: check | drain on [--reason TEXT] | drain off | user credit NAME add|sub|set AMOUNT | user budget NAME [--cap N|default] [--refill-amount N|default] [--period-s N|default] | user show NAME | user limits NAME [--cpu N|default] [--memory-mb N|default] | user create NAME [--quota SIZE] | user enable/disable NAME | key create NAME [--desc TEXT] | key list NAME | key revoke ID_OR_PREFIX | quota set NAME SIZE_OR_DEFAULT | status")
 	if len(args) < 3 {
 		return usage
 	}
@@ -54,7 +68,7 @@ func admin(ctx context.Context, c config.Config, db *store.Store, files *storage
 			return err
 		}
 		result := map[string]any{"username": name, "max_cpu": cpu, "max_memory_mb": mem, "effective": effective}
-		if db.Budget.Enabled() {
+		if db.CurrentBudget().Enabled() {
 			if err := db.ReadTx(ctx, func(tx *sql.Tx) error {
 				b, err := db.Wallet(tx, uid, store.Now())
 				if err != nil {
@@ -250,6 +264,14 @@ func status(ctx context.Context, c config.Config, db *store.Store) error {
 		}
 		trash += len(entries)
 	}
-	fmt.Printf("instance_id=%s users=%d journal_mode=%s pending_fs_ops=%d isolation=%s sandbox_verified=false free_bytes=%d queued=%d running=%d active_tasks=%d trash=%d\n", db.InstanceID, users, mode, pending, c.Backend.Isolation, disk.Bavail*uint64(disk.Bsize), queued, running, queued+running, trash)
+	d, err := store.ReadDrain(ctx, db.ReadDB())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("instance_id=%s users=%d journal_mode=%s pending_fs_ops=%d isolation=%s sandbox_verified=false free_bytes=%d queued=%d running=%d active_tasks=%d trash=%d draining=%t", db.InstanceID, users, mode, pending, c.Backend.Isolation, disk.Bavail*uint64(disk.Bsize), queued, running, queued+running, trash, d.Draining)
+	if d.Reason != "" {
+		fmt.Printf(" drain_reason=%q", d.Reason)
+	}
+	fmt.Println()
 	return nil
 }

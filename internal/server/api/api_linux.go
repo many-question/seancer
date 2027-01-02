@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/many-question/seancer/internal/proto"
@@ -28,11 +29,21 @@ type principal struct{}
 func user(r *http.Request) store.User { return r.Context().Value(principal{}).(store.User) }
 
 type Server struct {
-	http.Handler
+	handler   atomic.Value
+	db        *store.Store
+	files     *storage.Files
 	admission *scheduler.Admission
 }
 
-func (s *Server) Close() { s.admission.Close() }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handler.Load().(http.Handler).ServeHTTP(w, r)
+}
+func (s *Server) Reload(ctx context.Context, c config.Config, reg *kinds.Registry) error {
+	next := routes(c, s.db, s.files, reg, s.admission)
+	return s.admission.Reload(ctx, c, reg, func() { s.handler.Store(next) })
+}
+func (s *Server) Detach() { s.admission.Detach() }
+func (s *Server) Close()  { s.admission.Close() }
 func New(c config.Config, db *store.Store, files *storage.Files, registry *kinds.Registry) *Server {
 	return NewWithBackend(c, db, files, registry, &backend.LocalBackend{Grace: time.Duration(c.Backend.Grace) * time.Second})
 }
@@ -44,7 +55,9 @@ func NewWithBackend(c config.Config, db *store.Store, files *storage.Files, regi
 // Start uses the same admission and cache that completed boot recovery.
 func Start(c config.Config, db *store.Store, files *storage.Files, registry *kinds.Registry, a *scheduler.Admission, b backend.Backend) *Server {
 	a.Start(b)
-	return &Server{routes(c, db, files, registry, a), a}
+	s := &Server{admission: a, db: db, files: files}
+	s.handler.Store(routes(c, db, files, registry, a))
+	return s
 }
 
 func NewWithExecutor(c config.Config, db *store.Store, files *storage.Files, registry *kinds.Registry, executor scheduler.ImmediateExecutor) http.Handler {
@@ -105,32 +118,10 @@ func routes(c config.Config, db *store.Store, files *storage.Files, registry *ki
 	mux.HandleFunc("POST /v1/purge", post)
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
 		u := user(r)
-		info := c.Info(db.InstanceID, u.Name, u.Quota)
-		limits, err := admission.UserLimits(r.Context(), u.ID)
+		info, err := admission.Info(r.Context(), u)
 		if err != nil {
 			fail(w, err)
 			return
-		}
-		capacity, available := admission.Ledger.SnapshotUser(u.ID, limits)
-		if limits.CPU > 0 || limits.MemoryMB > 0 {
-			info.UserCapacity = &available
-			info.Limits.MaxUserCPU, info.Limits.MaxUserMemoryMB = limits.CPU, limits.MemoryMB
-			for _, v := range []*proto.Resources{info.Limits.Call, info.Limits.Batch, &info.Limits.Service.Resources} {
-				if limits.CPU > 0 {
-					v.CPU = min(v.CPU, limits.CPU)
-				}
-				if limits.MemoryMB > 0 {
-					v.MemoryMB = min(v.MemoryMB, limits.MemoryMB)
-				}
-			}
-		}
-		info.Capacity = &capacity
-		if len(c.Price.Tiers) > 0 {
-			host := admission.SampleHostMetrics()
-			info.HostLoad = host.Load
-			info.Price.Multiplier = admission.PriceMultiplierFor(capacity, host)
-		} else {
-			info.HostLoad = scheduler.HostLoad()
 		}
 		send(w, 200, info)
 	})

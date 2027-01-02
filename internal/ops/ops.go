@@ -26,6 +26,7 @@ type Manager struct {
 }
 
 type Options struct {
+	Reason       string `json:"reason"`
 	Op           string `json:"op"`
 	Amount       string `json:"amount"`
 	Cap          string `json:"cap"`
@@ -64,6 +65,10 @@ type object = map[string]any
 func validate(action string, o Options) error {
 	switch action {
 	case "status", "service status", "pdk list", "user list":
+	case "drain on", "drain off":
+		if len([]rune(o.Reason)) > 256 || strings.IndexFunc(o.Reason, unicode.IsControl) >= 0 || action == "drain off" && o.Reason != "" {
+			return errors.New("invalid drain reason")
+		}
 	case "logs":
 		if o.Node == "" || o.Lines < 0 || o.Lines > 10000 {
 			return errors.New("logs requires a node and 1..10000 lines")
@@ -124,14 +129,14 @@ func validate(action string, o Options) error {
 				return errors.New("invalid quota")
 			}
 		}
-	case "service start", "service stop", "service restart", "deploy bin", "deploy adapter":
+	case "service reload", "service start", "service stop", "service restart", "deploy bin", "deploy adapter":
 		if o.Node == "" && !o.All {
 			return errors.New("select a node or --all")
 		}
 	default:
 		return errors.New("unknown operation")
 	}
-	if o.All && !(strings.HasPrefix(action, "service ") || strings.HasPrefix(action, "deploy ") || action == "quota set") {
+	if o.All && !(strings.HasPrefix(action, "drain ") || strings.HasPrefix(action, "service ") || strings.HasPrefix(action, "deploy ") || action == "quota set") {
 		return errors.New("unsupported --all")
 	}
 	if o.Force && !(action == "service stop" || action == "service restart" || strings.HasPrefix(action, "deploy ") && o.Restart) {
@@ -228,12 +233,19 @@ func (m *Manager) one(ctx context.Context, n Node, action string, o Options, fil
 			return nil, err
 		}
 		return string(b), nil
-	case "service start", "service stop", "service restart":
+	case "service reload", "service start", "service stop", "service restart":
 		return nil, m.service(ctx, n, strings.TrimPrefix(action, "service "), o.Force)
 	case "deploy bin", "deploy adapter":
 		return m.deploy(ctx, n, files, o)
 	}
-	args := append(strings.Fields(action), o.User)
+	args := strings.Fields(action)
+	if strings.HasPrefix(action, "drain ") {
+		if o.Reason != "" {
+			args = append(args, "--reason", o.Reason)
+		}
+	} else {
+		args = append(args, o.User)
+	}
 	if action == "user credit" {
 		args = append(args, o.Op, o.Amount)
 	}
@@ -270,7 +282,7 @@ func (m *Manager) one(ctx context.Context, n Node, action string, o Options, fil
 		return nil, err
 	}
 	switch action {
-	case "user show":
+	case "user show", "drain on", "drain off":
 		var data object
 		if err := json.Unmarshal(out, &data); err != nil {
 			return nil, err
@@ -322,6 +334,12 @@ func parseKeys(out string) ([]object, error) {
 
 func adminStatus(out string) (object, error) {
 	admin := object{}
+	if head, reason, ok := strings.Cut(out, " drain_reason="); ok {
+		out = head
+		if text, err := strconv.Unquote(strings.TrimSpace(reason)); err == nil {
+			admin["drain_reason"] = text
+		}
+	}
 	for _, kv := range strings.Fields(out) {
 		k, v, _ := strings.Cut(kv, "=")
 		switch k {
@@ -333,7 +351,7 @@ func adminStatus(out string) (object, error) {
 				return nil, errors.New("invalid admin status")
 			}
 			admin[k] = n
-		case "sandbox_verified":
+		case "sandbox_verified", "draining":
 			admin[k] = v == "true"
 		}
 	}
@@ -398,7 +416,11 @@ func (m *Manager) check(ctx context.Context, n Node, guard bool) error {
 }
 
 func (m *Manager) service(ctx context.Context, n Node, action string, force bool) error {
-	if action != "start" && !force {
+	if action == "reload" {
+		if _, err := m.Runner.Run(ctx, n.SSH, n.admin("check")); err != nil {
+			return fmt.Errorf("admin check: %w", err)
+		}
+	} else if action != "start" && !force {
 		if err := m.check(ctx, n, true); err != nil {
 			return err
 		}
@@ -413,6 +435,11 @@ func (m *Manager) service(ctx context.Context, n Node, action string, force bool
 	host, script = n.system("systemctl", "is-active --quiet "+quote(n.Service))
 	if _, err := m.Runner.Run(ctx, host, script); err != nil {
 		return fmt.Errorf("service inactive: %w", err)
+	}
+	// Reload only acknowledges the signal. The on-disk config may still be
+	// rejected, and running admin status against it could create a new DB.
+	if action == "reload" {
+		return nil
 	}
 	return m.check(ctx, n, false)
 }

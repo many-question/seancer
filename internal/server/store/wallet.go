@@ -31,7 +31,7 @@ func (s *Store) wallet(tx *sql.Tx, uid string, now time.Time, live bool) (wallet
 	w := wallet{}
 	var stored *float64
 	var stamp *string
-	b := s.Budget
+	b := s.CurrentBudget()
 	err := tx.QueryRow(`SELECT credit_balance,credit_settled_at,coalesce(credit_cap,?),
  coalesce(credit_refill_amount,?),coalesce(credit_refill_period_s,?) FROM users WHERE user_id=?`, b.Cap, b.RefillAmount, b.RefillPeriodS, uid).Scan(&stored, &stamp, &w.Cap, &w.RefillAmount, &w.RefillPeriodS)
 	if err != nil {
@@ -56,7 +56,7 @@ func (s *Store) wallet(tx *sql.Tx, uid string, now time.Time, live bool) (wallet
 		if err != nil {
 			return w, err
 		}
-		if s.relays != nil {
+		if s.sources() != nil {
 			w.Shared, w.WalletID = true, s.InstanceID
 			var remote int64
 			if err := tx.QueryRow(`SELECT coalesce(sum(running_u),0) FROM cluster_costs JOIN cluster_sources USING(instance_id)
@@ -76,11 +76,11 @@ func (s *Store) Wallet(tx *sql.Tx, uid string, now time.Time) (*proto.BudgetUsag
 	if s.Managed {
 		return s.managedWallet(tx, uid, now)
 	}
-	if !s.Budget.Enabled() {
+	if !s.CurrentBudget().Enabled() {
 		return nil, nil
 	}
 	w, err := s.wallet(tx, uid, now, true)
-	if s.relays != nil && err == nil {
+	if s.sources() != nil && err == nil {
 		var disabled bool
 		if err = tx.QueryRow("SELECT disabled FROM users WHERE user_id=?", uid).Scan(&disabled); disabled {
 			w.CanSubmit = false
@@ -103,7 +103,7 @@ func (s *Store) PostComputeCost(tx *sql.Tx, uid string, cost float64, now time.T
  ON CONFLICT(user_id) DO UPDATE SET closed_u=closed_u+excluded.closed_u`, uid, micros(cost))
 		return err
 	}
-	if !s.Budget.Enabled() {
+	if !s.CurrentBudget().Enabled() {
 		return nil
 	}
 	w, err := s.wallet(tx, uid, now, false)
@@ -119,7 +119,7 @@ func (s *Store) AdjustCredit(ctx context.Context, name, op string, amount float6
 	if s.Managed {
 		return errors.New("wallet managed by entry gateway")
 	}
-	if !s.Budget.Enabled() {
+	if !s.CurrentBudget().Enabled() {
 		return errors.New("budget disabled")
 	}
 	if math.IsNaN(amount) || math.IsInf(money(amount), 0) || op != "set" && amount < 0 {
@@ -153,7 +153,7 @@ func (s *Store) UpdateBudget(ctx context.Context, name string, fields map[string
 	if s.Managed {
 		return errors.New("wallet managed by entry gateway")
 	}
-	if !s.Budget.Enabled() {
+	if !s.CurrentBudget().Enabled() {
 		return errors.New("budget disabled")
 	}
 	cap, c := fields["cap"]
@@ -173,15 +173,16 @@ func (s *Store) UpdateBudget(ctx context.Context, name string, fields map[string
 			return err
 		}
 		if w.initialized {
+			b := s.CurrentBudget()
 			nextPeriod := w.RefillPeriodS
 			if p {
-				nextPeriod = s.Budget.RefillPeriodS
+				nextPeriod = b.RefillPeriodS
 				if v, ok := period.(int64); ok {
 					nextPeriod = v
 				}
 			}
-			if nextPeriod != w.RefillPeriodS || !s.Budget.Aligned(w.settled, nextPeriod) {
-				w.settled = s.Budget.Anchor(now, nextPeriod)
+			if nextPeriod != w.RefillPeriodS || !b.Aligned(w.settled, nextPeriod) {
+				w.settled = b.Anchor(now, nextPeriod)
 			}
 			if err = w.save(tx, uid); err != nil {
 				return err
@@ -194,7 +195,8 @@ func (s *Store) UpdateBudget(ctx context.Context, name string, fields map[string
 }
 
 func (s *Store) initWallets(tx *sql.Tx, now time.Time) error {
-	rows, err := tx.Query(`SELECT user_id,credit_balance,credit_settled_at,coalesce(credit_cap,?),coalesce(credit_refill_period_s,?) FROM users`, s.Budget.Cap, s.Budget.RefillPeriodS)
+	b := s.CurrentBudget()
+	rows, err := tx.Query(`SELECT user_id,credit_balance,credit_settled_at,coalesce(credit_cap,?),coalesce(credit_refill_period_s,?) FROM users`, b.Cap, b.RefillPeriodS)
 	if err != nil {
 		return err
 	}
@@ -214,16 +216,16 @@ func (s *Store) initWallets(tx *sql.Tx, now time.Time) error {
 			rows.Close()
 			return err
 		}
-		aligned := Stamp(s.Budget.Anchor(now, periodS))
+		aligned := Stamp(b.Anchor(now, periodS))
 		if bal == nil {
 			v := money(capVal)
 			updates = append(updates, pending{uid: uid, initBal: &v, settled: aligned})
 			continue
 		}
-		if s.Budget.RefillAnchor != "" {
+		if b.RefillAnchor != "" {
 			if stamp == nil {
 				updates = append(updates, pending{uid: uid, settled: aligned})
-			} else if t, e := time.Parse(layout, *stamp); e == nil && !s.Budget.Aligned(t, periodS) {
+			} else if t, e := time.Parse(layout, *stamp); e == nil && !b.Aligned(t, periodS) {
 				updates = append(updates, pending{uid: uid, settled: aligned})
 			}
 		}

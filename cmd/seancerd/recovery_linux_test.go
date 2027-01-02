@@ -174,7 +174,9 @@ cpu_per_core_min=1.0
 	must(os.WriteFile(filepath.Join(files.UserRoot(uid), "home", dispatch.Dir, "partial"), []byte("abc"), 0600))
 	var hb string
 	must(db.ReadDB().QueryRow("SELECT meta_value FROM server_meta WHERE meta_key='last_heartbeat_at'").Scan(&hb))
-	// Exercise both durable sources independently.
+	// Simulate a lost shim for the call. The other two tasks exercise
+	// incomplete identities independently, even with a live process.
+	must(syscall.Kill(pids[2], syscall.SIGKILL))
 	var dispatchID string
 	must(db.ReadDB().QueryRow("SELECT dispatch_id FROM tasks WHERE task_id=?", service.ID).Scan(&dispatchID))
 	must(os.Remove(filepath.Join(files.UserRoot(uid), "_internal/runs", dispatchID+".json")))

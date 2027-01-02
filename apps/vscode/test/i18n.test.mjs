@@ -46,14 +46,23 @@ test('placement distinguishes excluded nodes from queued and free quotes in both
   const element=()=>({children:[],append(...items){this.children.push(...items)}})
   const document={createElement:element,querySelector:()=>({classList:{toggle(){}}})}
   const code=src.slice(src.indexOf('const root ='),src.indexOf('Object.assign(prefs,await'))
-  const placement=runInNewContext(code+'\nplacement',{document,shell:{},stored,tr:t})
+  const {placement,status}=runInNewContext(code+'\n({placement,status})',{document,shell:{},stored,tr:t})
   const explain={server:'aa',price_unit:'cpu-min',resources:{cpu:1,memory_mb:128,max_runtime_s:60},candidates:[
     {server:'aa',start_now:true,price_unit:'cpu-min',compute_per_min:2,tried:'accepted'},
     {server:'bb',start_now:false,price_unit:'cpu-min',compute_per_min:0},
-    {server:'cc',start_now:false,price_unit:'',compute_per_min:0,excluded:'policy',detail:'server restriction'}
+    {server:'cc',start_now:false,price_unit:'',compute_per_min:0,excluded:'policy',detail:'server restriction'},
+    {server:'dd',excluded:'draining',detail:'upgrade'}
   ]}
   for(const lang of ['en','zh']){
     setLang(lang)
+    const n={status:'online',info:{draining:true}}
+    assert.equal(status(n,true),t('draining'))
+    n.running=2
+    n.queued=1
+    n.info.drain_reason='upgrade'
+    const detail=[t('runningCount',{n:2}),t('queuedCount',{n:1}),'upgrade'].join(' · ')
+    assert.equal(status(n,true),detail)
+    assert.equal(status(n),t('draining')+' · '+detail)
     const content=element()
     placement(content,{explain})
     const candidates=content.children.find(section=>section.children.at(-1)?.className==='card list')
@@ -65,7 +74,8 @@ test('placement distinguishes excluded nodes from queued and free quotes in both
     assert.deepEqual(rows,[
       ['aa','badge',t('startNow'),'2 cpu-min/min',t('accepted')],
       ['bb','badge',t('queueRequired'),'0 cpu-min/min',t('untried')],
-      ['cc','badge subtle',t('excluded'),t('noQuote'),'policy · server restriction']
+      ['cc','badge subtle',t('excluded'),t('noQuote'),'policy · server restriction'],
+      ['dd','badge draining',t('draining'),t('noQuote'),'upgrade']
     ])
   }
 })

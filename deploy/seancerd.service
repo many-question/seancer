@@ -11,8 +11,17 @@ UMask=0077
 # On EL9 and similar systems, use a system unit with Delegate=yes in production
 # for cpu, memory and pids. systemd-run --user may omit cpu by default.
 Delegate=yes
+# For cgroup_bwrap choose ONE layout before starting jobs.
+# systemd >= 254 with empty backend.cgroup_root:
+# DelegateSubgroup=daemon
+# Older systemd with backend.cgroup_root="/sys/fs/cgroup/seancer.slice/tasks":
+# Slice=seancer.slice
+# ExecStartPre=+/bin/sh -ec 'cd /sys/fs/cgroup/seancer.slice && mkdir -p tasks && echo "+cpu +memory +pids" > tasks/cgroup.subtree_control && chown seancer cgroup.procs tasks tasks/cgroup.procs tasks/cgroup.subtree_control'
 TasksMax=infinity
 ExecStart=/usr/local/bin/seancerd serve --config /etc/seancer/server.toml
+ExecReload=/bin/kill -HUP $MAINPID
+# Leave detached task shims alive when stopping the daemon.
+KillMode=process
 Restart=on-failure
 # Restrict egress for task subgroups to the internal API via host firewall policy.
 # Environment=SPECTRE_BIN=/usr/bin/spectre

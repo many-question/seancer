@@ -53,3 +53,26 @@ func TestProjectedPrice(t *testing.T) {
 		t.Fatal("static pricing")
 	}
 }
+
+func TestPriceAfterShrink(t *testing.T) {
+	for _, r := range []proto.Resources{{CPU: 8, MemoryMB: 1}, {CPU: 1, MemoryMB: 800}} {
+		c := config.Defaults()
+		c.Backend.CPU, c.Backend.Memory = 8, 800
+		c.Price.Tiers = []config.PriceTier{{MinLoad: 4, Multiplier: 4}, {MinLoad: 4.5, Multiplier: 5}}
+		a := &Admission{c: c, Ledger: NewLedger(c), SampleHost: func() HostMetrics { return HostMetrics{} }}
+		slot := a.Ledger.Reserve("u", proto.Batch, r, store.UserLimits{})
+		c.Backend.CPU, c.Backend.Memory = 2, 200
+		a.Ledger.resize(c)
+		if a.CurrentPriceMultiplier() != 4 || a.projectedMultiplier(1, 100) != 5 {
+			t.Fatal("overcommit lost from price", r)
+		}
+		s := a.Ledger.Snapshot()
+		if s.FreeCPU < 0 || s.FreeMemoryMB < 0 {
+			t.Fatal(s)
+		}
+		slot.Release()
+		if a.CurrentPriceMultiplier() != 1 {
+			t.Fatal("released reservation still charged")
+		}
+	}
+}

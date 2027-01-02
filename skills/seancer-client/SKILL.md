@@ -42,6 +42,8 @@ seancer kinds                          # Summarize task kinds and versions offer
 seancer kind sim.spectre@1             # Inspect parameter schema and ready-to-submit examples for a kind version
 ```
 
+A `draining` candidate is temporarily closed to new local work. Check `drain_reason` in `seancer servers --json`. Automatic routing still considers healthy relays. Wait for existing jobs normally and keep their handles.
+
 ### Step 4: Preview Placement, Submit Tasks, Wait on Events, and Fetch Results
 
 ```bash

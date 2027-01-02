@@ -28,6 +28,15 @@ type Cache struct {
 	entries map[cacheKey]*cacheEntry
 }
 
+func (c *Cache) SetLimits(limits UnpackLimits) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if limits.Single <= 0 {
+		limits.Single = limits.Bytes
+	}
+	c.limits = limits
+}
+
 func (s *Files) NewCache(limits UnpackLimits) *Cache {
 	if limits.Single <= 0 {
 		limits.Single = limits.Bytes
@@ -135,7 +144,10 @@ func (c *Cache) populate(k cacheKey, name string, f *os.File, size int64) (int64
 		return 0, err
 	}
 	defer sub.Close()
-	n, err := extract(sub, name, f, size, c.limits)
+	c.mu.Lock()
+	limits := c.limits
+	c.mu.Unlock()
+	n, err := extract(sub, name, f, size, limits)
 	if err != nil {
 		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EIO) || errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) {
 			return 0, err

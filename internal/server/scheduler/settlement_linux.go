@@ -20,6 +20,7 @@ type terminal struct {
 	message         string
 	stop            backend.Stop
 	stoppedAt       time.Time
+	receipt         bool
 }
 
 func (a *Admission) finish(ctx context.Context, uid string, t proto.Task, end terminal) error {
@@ -153,6 +154,9 @@ func (a *Admission) writeTerminal(tx *sql.Tx, uid, id string, mode proto.Mode, s
 				until = now
 			}
 		}
+		if end.receipt {
+			stamp = store.Stamp(until)
+		}
 		run = max(0, until.Sub(start).Seconds())
 		if err = tx.QueryRow(`UPDATE compute_ledger SET seg_end_at=?,run_s=?,cost=?*compute_per_min/60
  WHERE task_id=? AND seg_start_at=? RETURNING cost`, store.Stamp(until), run, run, id, *resumed).Scan(&cost); err != nil {
@@ -180,7 +184,7 @@ func (a *Admission) writeTerminal(tx *sql.Tx, uid, id string, mode proto.Mode, s
 		return "", err
 	}
 	if mode != proto.Call {
-		if err = stateEvent(tx, uid, id, stamp, from, state); err != nil {
+		if err = stateEvent(tx, uid, id, store.Stamp(now), from, state); err != nil {
 			return "", err
 		}
 	}

@@ -35,7 +35,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (User, error) {
  SELECT k.user_id,k.task_id FROM task_tokens k JOIN tasks t USING(task_id,user_id)
  WHERE token_sha256=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
  AND t.state='running' AND t.is_deleted=0
- ) k USING(user_id) WHERE disabled=0`, s.DefaultQuota, hash, hash, Stamp(Now())).Scan(&u.ID, &u.Name, &u.Quota, &u.TaskID)
+ ) k USING(user_id) WHERE disabled=0`, s.quota(), hash, hash, Stamp(Now())).Scan(&u.ID, &u.Name, &u.Quota, &u.TaskID)
 	return u, err
 }
 
@@ -120,8 +120,8 @@ func (s *Store) insertUser(tx *sql.Tx, id, name string, quota *int64) error {
 	nowTime := Now()
 	now := Stamp(nowTime)
 	var balance, settled any
-	if s.Budget.Enabled() {
-		balance, settled = money(s.Budget.Cap), Stamp(s.Budget.Anchor(nowTime, s.Budget.RefillPeriodS))
+	if b := s.CurrentBudget(); b.Enabled() {
+		balance, settled = money(b.Cap), Stamp(b.Anchor(nowTime, b.RefillPeriodS))
 	}
 	_, err := tx.Exec("INSERT INTO users(user_id,username,quota_bytes,created_at,storage_settled_at,credit_balance,credit_settled_at) VALUES(?,?,?,?,?,?,?)", id, name, quota, now, now, balance, settled)
 	return err
@@ -136,10 +136,10 @@ func (s *Store) GatewayUser(ctx context.Context, name string, create bool, prepa
 	const query = "SELECT user_id,username,coalesce(quota_bytes,?),disabled FROM users WHERE username=?"
 	var disabled bool
 	scan := func(row *sql.Row) error { return row.Scan(&u.ID, &u.Name, &u.Quota, &disabled) }
-	err := scan(s.ReadDB().QueryRowContext(ctx, query, s.DefaultQuota, name))
+	err := scan(s.ReadDB().QueryRowContext(ctx, query, s.quota(), name))
 	if create && errors.Is(err, sql.ErrNoRows) {
 		err = s.WriteTx(ctx, func(tx *sql.Tx) error {
-			if e := scan(tx.QueryRowContext(ctx, query, s.DefaultQuota, name)); !errors.Is(e, sql.ErrNoRows) {
+			if e := scan(tx.QueryRowContext(ctx, query, s.quota(), name)); !errors.Is(e, sql.ErrNoRows) {
 				return e
 			}
 			id, e := ids.Next("usr_")
@@ -149,7 +149,7 @@ func (s *Store) GatewayUser(ctx context.Context, name string, create bool, prepa
 			if e = prepare(id); e != nil {
 				return e
 			}
-			u = User{ID: id, Name: name, Quota: s.DefaultQuota}
+			u = User{ID: id, Name: name, Quota: s.quota()}
 			return s.insertUser(tx, id, name, nil)
 		})
 	}

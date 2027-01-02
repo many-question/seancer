@@ -52,6 +52,10 @@ func remapLiveEnv(env []string, base string) {
 }
 
 func isolate(s Spec, probe bool) error {
+	return isolated(s, probe, (*exec.Cmd).Run)
+}
+
+func isolated(s Spec, probe bool, run func(*exec.Cmd) error) error {
 	j := jail{Probe: probe}
 	for _, path := range []string{
 		"/usr/bin", "/usr/lib", "/usr/lib64", "/bin", "/lib", "/lib64",
@@ -87,7 +91,10 @@ func isolate(s Spec, probe bool) error {
 		args := []string{"--unshare-user", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--cap-drop", "ALL", "--tmpfs", "/tmp"}
 		for _, m := range j.Mounts {
 			flag := "--ro-bind"
-			if m.Writable {
+			if m.Target == os.DevNull {
+				// Ordinary bwrap bind mounts have nodev set.
+				flag = "--dev-bind"
+			} else if m.Writable {
 				flag = "--bind"
 			}
 			args = append(args, flag, m.Source, m.Target)
@@ -125,7 +132,7 @@ func isolate(s Spec, probe bool) error {
 		return nil
 	}
 	cmd.Stdout = os.Stdout
-	return cmd.Run()
+	return run(cmd)
 }
 
 func sandbox() error {
@@ -291,6 +298,16 @@ func preserveMountFlags(flags uintptr, opts string) uintptr {
 }
 
 func execute(s Spec, base string) error {
+	// Never expose the launch spec pipe as adapter stdin.
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		return err
+	}
+	err = syscall.Dup3(int(null.Fd()), 0, 0)
+	null.Close()
+	if err != nil {
+		return err
+	}
 	for key, entry := range s.Entries {
 		if s.Inputs[key] == "" || !filepath.IsLocal(entry) {
 			return errors.New("invalid archive entry")

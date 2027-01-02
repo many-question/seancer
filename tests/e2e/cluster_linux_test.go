@@ -275,6 +275,7 @@ func TestClusterOfflineRecovery(t *testing.T) {
 	check(t, aa.cmd.Process.Kill())
 	aa.cmd.Wait()
 	aa.cmd = nil
+	killShim(t, db.ReadDB(), job.ID)
 	aa.serve()
 	failed, e := aa.GetTask(ctx, proto.GetTaskRequest{ID: job.ID})
 	check(t, e)

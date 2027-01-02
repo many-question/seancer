@@ -13,7 +13,7 @@ import (
 )
 
 // RecoverRuntime runs exclusively after all task identities have been checked.
-// Remaining run files are orphans. Use directory mtimes as initial cache
+// Keep adopted dispatches and leases. Use directory mtimes as initial cache
 // recency until the first lease is released in this process.
 func (s *Files) RecoverRuntime(c *Cache) error {
 	users, err := os.ReadDir(filepath.Join(s.root, "users"))
@@ -29,7 +29,7 @@ func (s *Files) RecoverRuntime(c *Cache) error {
 		if err != nil {
 			return err
 		}
-		err = recoverUser(r, uid, c)
+		err = s.recoverUser(r, uid, c)
 		r.Close()
 		if err != nil {
 			return err
@@ -38,12 +38,20 @@ func (s *Files) RecoverRuntime(c *Cache) error {
 	return nil
 }
 
-func recoverUser(r *os.Root, uid string, c *Cache) error {
+func (s *Files) recoverUser(r *os.Root, uid string, c *Cache) error {
 	runs, err := fs.ReadDir(r.FS(), "_internal/runs")
 	if err != nil {
 		return err
 	}
 	for _, e := range runs {
+		id, _, _ := strings.Cut(e.Name(), ".")
+		var active bool
+		if err := s.db.ReadDB().QueryRow("SELECT EXISTS(SELECT 1 FROM tasks WHERE user_id=? AND dispatch_id=? AND state='running' AND is_deleted=0)", uid, id).Scan(&active); err != nil {
+			return err
+		}
+		if active {
+			continue
+		}
 		if err = removeTree(r, "_internal/runs/"+e.Name()); err != nil {
 			return err
 		}
@@ -57,6 +65,9 @@ func recoverUser(r *os.Root, uid string, c *Cache) error {
 			continue
 		}
 		if _, err := hex.DecodeString(d.Name()); err != nil {
+			continue
+		}
+		if c.entries[cacheKey{uid, d.Name()}] != nil {
 			continue
 		}
 		info, err := d.Info()

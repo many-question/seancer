@@ -94,7 +94,7 @@ func (a *Admission) wait(ctx context.Context, uid string, seconds int64, read fu
 func (a *Admission) Get(ctx context.Context, uid string, r proto.GetTaskRequest) (t proto.Task, err error) {
 	err = a.wait(ctx, uid, r.WaitS, func() (bool, error) {
 		var e error
-		if !a.db.Managed && !a.db.Budget.Enabled() {
+		if !a.db.Managed && !a.db.CurrentBudget().Enabled() {
 			t, e = a.read(ctx, uid, r.ID)
 		} else {
 			e = a.db.ReadTx(ctx, func(tx *sql.Tx) error {

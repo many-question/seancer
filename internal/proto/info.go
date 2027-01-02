@@ -72,6 +72,8 @@ type Capacity struct {
 }
 
 type Info struct {
+	Draining     bool           `json:"draining,omitempty"`
+	DrainReason  string         `json:"drain_reason,omitempty"`
 	HostLoad     *HostLoad      `json:"host_load,omitempty"`
 	UserCapacity *UserCapacity  `json:"user_capacity,omitempty"`
 	Capacity     *Capacity      `json:"capacity,omitempty"`

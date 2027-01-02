@@ -354,6 +354,9 @@ func (a *claim) submit(ctx context.Context, req Request, prev map[string]record)
 						c.Excluded = "no_quote"
 					case 503:
 						c.Excluded = "over_limit"
+						if reason, ok := draining(err); ok {
+							c.exclude("draining", reason)
+						}
 					case 507:
 						c.Excluded = "storage"
 					}

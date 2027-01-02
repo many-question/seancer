@@ -91,3 +91,42 @@ func TestConcurrentUserReservations(t *testing.T) {
 		t.Fatal(l.users)
 	}
 }
+
+func TestResizeWhileReserved(t *testing.T) {
+	c := config.Defaults()
+	l := NewLedger(c)
+	r := proto.Resources{CPU: 4, MemoryMB: 1024}
+	slot := l.Reserve("u", proto.Batch, r, store.UserLimits{})
+	c.Backend.CPU, c.Backend.Memory = 1, 256
+	l.resize(c)
+	if v, u := l.SnapshotUser("u", store.UserLimits{}); v.FreeCPU != 0 || v.FreeMemoryMB != 0 || u.FreeCPU != 0 || u.UsedCPU != 4 {
+		t.Fatal(v, u)
+	}
+	slot.Release()
+	slot.Release()
+	if v := l.Snapshot(); v.FreeCPU != 1 || v.FreeMemoryMB != 256 {
+		t.Fatal(v)
+	}
+}
+
+func TestReattachedServiceReservations(t *testing.T) {
+	c := config.Defaults()
+	c.Backend.CPU = 2
+	c.Limits.Service.MaxPerUser = 1
+	l := NewLedger(c)
+	slot := l.ReserveReattached("u", proto.Service, proto.Resources{CPU: 4, MemoryMB: 32})
+	if cap, user := l.SnapshotUser("u", store.UserLimits{}); cap.ReservedTasks != 1 || cap.FreeCPU != 0 || user.UsedCPU != 4 {
+		t.Fatal(cap, user)
+	}
+	c.Backend.CPU = 8
+	l.resize(c)
+	spec := proto.Resources{CPU: 1, MemoryMB: 32}
+	if l.CanStartNow("u", proto.Service, spec, store.UserLimits{}) || !l.CanStartNow("v", proto.Service, spec, store.UserLimits{}) {
+		t.Fatal("lost service count")
+	}
+	slot.Release()
+	slot.Release()
+	if l.Snapshot().FreeCPU != 8 || !l.CanStartNow("u", proto.Service, spec, store.UserLimits{}) {
+		t.Fatal("reservation leak")
+	}
+}

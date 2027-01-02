@@ -47,9 +47,13 @@ func (l *LocalBackend) Reap(h Handle) error {
 			return err
 		}
 	}
+	if l.root == "" && id.ref() == h.Ref && (h.RunFile == "" || id.Dispatch == h.DispatchID && id.Task == h.TaskID) {
+		if err = sweepBasic(id.PID, h.Ref); err != nil {
+			return err
+		}
+	}
 	if h.RunFile != "" {
-		os.Remove(h.RunFile + ".ns")
-		return os.Remove(h.RunFile)
+		return removeRegistration(h.RunFile)
 	}
 	return nil
 }

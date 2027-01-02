@@ -111,12 +111,18 @@ func (l *LocalBackend) VerifySandbox(c config.Config) error {
 		if filepath.Clean(root) == "/sys/fs/cgroup" {
 			return errors.New("no delegated service subtree")
 		}
-		leaf := group(filepath.Join(root, "daemon"))
-		if err := os.Mkdir(string(leaf), 0700); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		if err := leaf.write("cgroup.procs", strconv.Itoa(os.Getpid())); err != nil {
-			return err
+		parent := filepath.Dir(root)
+		if filepath.Base(root) == "daemon" && parent != "/sys/fs/cgroup" && syscall.Access(parent, 2) == nil {
+			// DelegateSubgroup=daemon already placed us in the leaf.
+			root = parent
+		} else {
+			leaf := group(filepath.Join(root, "daemon"))
+			if err := os.Mkdir(string(leaf), 0700); err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			if err := leaf.write("cgroup.procs", strconv.Itoa(os.Getpid())); err != nil {
+				return err
+			}
 		}
 		if err := group(root).write("cgroup.subtree_control", "+cpu +memory +pids"); err != nil {
 			return err
@@ -147,5 +153,25 @@ func (l *LocalBackend) VerifySandbox(c config.Config) error {
 		return fmt.Errorf("cgroup delegation: %w", err)
 	}
 	l.root, l.bwrap, l.pids = root, c.Backend.BwrapPath, c.Backend.PidsMax
+	return nil
+}
+
+// Sweep only the dedicated task subtree after recovery, before new dispatches.
+func (l *LocalBackend) SweepGroups(active map[string]bool) error {
+	if l.root == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(l.root)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		id, ok := strings.CutPrefix(e.Name(), "seancer-")
+		if e.IsDir() && ok && id != "" && !active[id] {
+			if err = l.taskGroup(id).remove(); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }

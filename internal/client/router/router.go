@@ -176,6 +176,7 @@ func (r *Router) identify(ctx context.Context, name string) (*api.Client, proto.
 }
 
 type job struct {
+	drained   map[string]string
 	req       Request
 	names     []string
 	tasks     map[string]proto.TaskRequest

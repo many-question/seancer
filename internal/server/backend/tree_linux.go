@@ -2,6 +2,7 @@ package backend
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"syscall"
@@ -85,7 +86,7 @@ func (l *LocalBackend) stopBasic(pid int, ref string) error {
 	send := func(sig syscall.Signal) error {
 		var err error
 		// The original group may outlive its leader. Never target a reused leader.
-		if cur, e := current(pid, "", ""); e != nil || cur.ref() == ref {
+		if cur, e := current(pid, "", ""); e == nil && cur.ref() == ref {
 			if e := syscall.Kill(-pid, sig); e != nil && !errors.Is(e, syscall.ESRCH) {
 				err = e
 			}
@@ -120,6 +121,8 @@ func (l *LocalBackend) stopBasic(pid int, ref string) error {
 }
 
 func (l *LocalBackend) grace() time.Duration {
+	l.settings.RLock()
+	defer l.settings.RUnlock()
 	if l.Grace > 0 {
 		return l.Grace
 	}
@@ -130,4 +133,64 @@ func (p *process) merge(u Usage) {
 	p.usage.CPUSeconds = max(p.usage.CPUSeconds, u.CPUSeconds)
 	p.usage.PeakMB = max(p.usage.PeakMB, u.PeakMB)
 	p.usage.OOM = p.usage.OOM || u.OOM
+}
+
+// A detached shim leads both the session and its process group. After it
+// exits, signal only individually rechecked members, never a bare PGID.
+func sweepBasic(pid int, ref string) error {
+	var id identity
+	if _, err := fmt.Sscanf(ref, "%d:%d:%d", &id.PID, &id.PGID, &id.Ticks); err != nil || pid <= 1 || id.PID != pid || id.PGID != pid || id.ref() != ref || id.Ticks == 0 {
+		return nil
+	}
+	if syscall.Kill(-pid, 0) == syscall.ESRCH {
+		return nil
+	}
+	until := time.Now().Add(2 * time.Second)
+	for {
+		if v := stat(pid); len(v) >= 20 {
+			ticks, _ := strconv.ParseUint(v[19], 10, 64)
+			if ticks != id.Ticks || pid != os.Getpid() && v[0] != "Z" && v[0] != "X" {
+				return nil
+			}
+		}
+		entries, err := os.ReadDir("/proc")
+		if err != nil {
+			return err
+		}
+		found := false
+		group := strconv.Itoa(pid)
+		for _, e := range entries {
+			n, err := strconv.Atoi(e.Name())
+			if err != nil || n == pid || n == os.Getpid() || n <= 1 {
+				continue
+			}
+			v := stat(n)
+			if len(v) < 20 || v[2] != group || v[3] != group || v[0] == "Z" {
+				continue
+			}
+			start, err := strconv.ParseUint(v[19], 10, 64)
+			if err != nil || start < id.Ticks {
+				continue
+			}
+			var st syscall.Stat_t
+			if syscall.Stat("/proc/"+e.Name(), &st) != nil || st.Uid != uint32(os.Getuid()) {
+				continue
+			}
+			now := stat(n)
+			if len(now) < 20 || now[19] != v[19] || now[2] != group || now[3] != group || now[0] == "Z" {
+				continue
+			}
+			if err = syscall.Kill(n, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+				return err
+			}
+			found = true
+		}
+		if !found {
+			return nil
+		}
+		if time.Now().After(until) {
+			return errors.New("task process group did not exit")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

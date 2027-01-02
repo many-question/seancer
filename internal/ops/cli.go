@@ -15,6 +15,9 @@ import (
 const usage = `seancer-ops [--fleet PATH] [--json] COMMAND
   status | pdk list [--node NODE]
   service status [--node NODE | --all]
+  service reload (--node NODE | --all)
+  drain on [--reason TEXT] [--node NODE | --all]
+  drain off [--node NODE | --all]
   user credit USER add|sub|set AMOUNT [--node NODE]
   user budget USER [--cap N|default] [--refill-amount N|default] [--period-s N|default] [--node NODE]
   user show USER | user limits USER [--cpu N|default] [--memory-mb N|default] [--node NODE]
@@ -36,7 +39,7 @@ type invocation struct {
 func parse(args []string) (invocation, error) {
 	var c invocation
 	var pos []string
-	values := map[string]*string{"cap": &c.Cap, "refill-amount": &c.Refill, "period-s": &c.Period, "cpu": &c.CPU, "memory-mb": &c.MemoryMB, "fleet": &c.file, "node": &c.Node, "quota": &c.Quota, "desc": &c.Desc, "listen": &c.listen}
+	values := map[string]*string{"reason": &c.Reason, "cap": &c.Cap, "refill-amount": &c.Refill, "period-s": &c.Period, "cpu": &c.CPU, "memory-mb": &c.MemoryMB, "fleet": &c.file, "node": &c.Node, "quota": &c.Quota, "desc": &c.Desc, "listen": &c.listen}
 	flags := map[string]*bool{"all": &c.All, "force": &c.Force, "restart": &c.Restart, "with-manifest": &c.WithManifest, "panel": &c.panel, "exit-on-stdin-eof": &c.eof}
 	seen := map[string]bool{}
 	for len(args) > 0 {
@@ -92,8 +95,10 @@ func parse(args []string) (invocation, error) {
 	case "ui":
 		allowed = "listen panel exit-on-stdin-eof"
 	case "status", "pdk list", "user list":
-	case "service status":
+	case "service status", "service reload", "drain off":
 		allowed += " all"
+	case "drain on":
+		allowed += " all reason"
 	case "service start", "service stop", "service restart":
 		allowed += " all force"
 	case "logs":
@@ -224,7 +229,7 @@ func table(out io.Writer, action string, res Result) {
 	}
 	status := action == "status" || action == "service status"
 	if status {
-		fmt.Fprintln(w, "NODE\tROLE\tSTATE\tRUNNING\tQUEUED\tFREE BYTES\tSHA256\tVERSION\tMS\tDETAIL")
+		fmt.Fprintln(w, "NODE\tROLE\tSTATE\tDRAINING\tRUNNING\tQUEUED\tFREE BYTES\tSHA256\tVERSION\tMS\tDETAIL")
 	} else if h := headers[action]; h != "" {
 		fmt.Fprintln(w, "NODE\t"+h)
 	} else if action != "logs" {
@@ -235,7 +240,7 @@ func table(out io.Writer, action string, res Result) {
 			d, _ := r.Data.(object)
 			svc, _ := d["systemd"].(object)
 			admin, _ := d["admin"].(object)
-			fmt.Fprintf(w, "%s\t%s\t%v\t%v\t%v\t%v\t%v\t%v\t%d\t%s\n", r.Node, r.Role, display(svc["active_state"]), display(admin["running"]), display(admin["queued"]), display(admin["free_bytes"]), display(d["sha12"]), display(d["version"]), r.Elapsed, r.Error)
+			fmt.Fprintf(w, "%s\t%s\t%v\t%v\t%v\t%v\t%v\t%v\t%v\t%d\t%s\n", r.Node, r.Role, display(svc["active_state"]), display(admin["draining"]), display(admin["running"]), display(admin["queued"]), display(admin["free_bytes"]), display(d["sha12"]), display(d["version"]), r.Elapsed, r.Error)
 			continue
 		}
 		if !r.OK {

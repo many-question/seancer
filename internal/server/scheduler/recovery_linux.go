@@ -14,47 +14,96 @@ import (
 
 func (a *Admission) Cache() *storage.Cache { return a.cache }
 
-// Recover runs before Start. Stop all writers before scanning any outputs.
-// A dispatched child is itself interrupted, never a refundable queued child.
+type survivor struct {
+	uid     string
+	t       proto.Task
+	h       backend.Handle
+	spec    backend.AttachSpec
+	backend *backend.LocalBackend
+	drop    func()
+	cancel  bool
+}
+
+// Classify dispatches before starting the queue or janitor. Never submit the
+// same task again, including an interrupted registration handshake.
 func (a *Admission) Recover(ctx context.Context, b *backend.LocalBackend, boot, hb time.Time) error {
-	rows, err := a.db.ReadDB().QueryContext(ctx, `SELECT user_id,task_id,mode,dir,coalesce(dispatch_id,''),coalesce(backend_ref,''),
- state='running' OR dispatch_state!='none' FROM tasks WHERE is_deleted=0 AND state IN ('queued','running') ORDER BY task_seq`)
+	rows, err := a.db.ReadDB().QueryContext(ctx, `SELECT user_id,task_id,coalesce(dispatch_id,''),coalesce(backend_ref,'')
+ FROM tasks WHERE is_deleted=0 AND (state='running' OR (state='queued' AND dispatch_state!='none')) ORDER BY task_seq`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	type interrupted struct {
-		uid string
-		t   proto.Task
-	}
-	var pending []interrupted
+	var items []survivor
 	for rows.Next() {
-		var item interrupted
-		var h backend.Handle
-		var fail bool
-		if err = rows.Scan(&item.uid, &item.t.ID, &item.t.Mode, &item.t.Dir, &h.DispatchID, &h.Ref, &fail); err != nil {
+		var v survivor
+		if err = rows.Scan(&v.uid, &v.h.TaskID, &v.h.DispatchID, &v.h.Ref); err != nil {
 			return err
 		}
-		if h.DispatchID != "" || h.Ref != "" {
-			h.TaskID = item.t.ID
-			h.RunFile = filepath.Join(a.files.UserRoot(item.uid), "_internal/runs", h.DispatchID+".json")
-			if err = b.Reap(h); err != nil {
-				return err
-			}
-		}
-		if fail {
-			pending = append(pending, item)
-		}
+		items = append(items, v)
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	for _, item := range pending {
-		if err = a.interrupt(ctx, item.uid, item.t, boot, hb); err != nil {
+	active := map[string]bool{}
+	for _, v := range items {
+		t, err := a.read(ctx, v.uid, v.h.TaskID)
+		if err != nil {
+			return err
+		}
+		h := v.h
+		root := a.files.UserRoot(v.uid)
+		if h.DispatchID != "" {
+			h.RunFile = filepath.Join(root, "_internal/runs", h.DispatchID+".json")
+		}
+		if t.State == proto.Running && t.StartedAt != nil && h.RunFile != "" && h.Ref != "" {
+			spec := backend.AttachSpec{Dir: filepath.Join(root, "home", t.Dir), Kind: t.Kind, StartedAt: *t.StartedAt}
+			if t.Usage.CPUS != nil {
+				spec.Usage.CPUSeconds = *t.Usage.CPUS
+			}
+			if t.Usage.PeakMemoryMB != nil {
+				spec.Usage.PeakMB = *t.Usage.PeakMemoryMB
+			}
+			// If the process disappears during the identity check, read the
+			// receipt afterwards. Publication always precedes shim exit.
+			live := b.LiveShim(h)
+			if exit, ok := b.Completed(h, spec); ok {
+				end := completion(t, exit, boot, false, false, false)
+				if err = a.finish(ctx, v.uid, t, end); err != nil {
+					return err
+				}
+				if err = b.Cleanup(h); err != nil {
+					return err
+				}
+				continue
+			}
+			if live {
+				_, drop, e := a.cache.Inputs(ctx, v.uid, t)
+				if e != nil {
+					drop()
+					return e
+				}
+				a.slots.Store(t.ID, a.Ledger.ReserveReattached(v.uid, t.Mode, t.Resources))
+				v.t, v.h, v.spec, v.backend, v.drop = t, h, spec, b, drop
+				if t.Parent != nil {
+					if err = a.db.ReadDB().QueryRowContext(ctx, "SELECT state IN ('failed','canceled') FROM tasks WHERE task_id=?", *t.Parent).Scan(&v.cancel); err != nil {
+						return err
+					}
+				}
+				active[h.DispatchID] = true
+				a.survivors = append(a.survivors, v)
+				continue
+			}
+		}
+		if h.RunFile != "" || h.Ref != "" {
+			if err = b.Reap(h); err != nil {
+				return err
+			}
+		}
+		if err = a.interrupt(ctx, v.uid, t, boot, hb); err != nil {
 			return err
 		}
 	}
-	return nil
+	return b.SweepGroups(active)
 }
 
 func (a *Admission) interrupt(ctx context.Context, uid string, t proto.Task, boot, hb time.Time) error {

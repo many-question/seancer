@@ -32,6 +32,9 @@ type Stop struct {
 	Usage     Usage
 }
 type Spec struct {
+	Deadline                            time.Time
+	Grace                               time.Duration
+	Cgroup                              string
 	TaskID, DispatchID, Dir, RunFile    string
 	Kind, Token, URL, AdapterDir, Bwrap string
 	Exec, Env                           []string
@@ -44,16 +47,20 @@ type Handle struct {
 	TaskID, DispatchID, Ref, RunFile string
 }
 type Exit struct {
-	Result proto.Result
-	Usage  Usage
-	Err    error
+	FinishedAt time.Time
+	TimedOut   bool
+	Result     proto.Result
+	Usage      Usage
+	Err        error
 }
 
 // Start returns a blocked process. Release(false) aborts it before execution.
 type Run struct {
-	Handle  Handle
-	Release func(bool) error
-	Done    <-chan Exit
+	// Local shims enforce the deadline themselves. The monitor is a backstop.
+	TimeoutGrace time.Duration
+	Handle       Handle
+	Release      func(bool) error
+	Done         <-chan Exit
 }
 type Backend interface {
 	Start(Spec) (Run, error)

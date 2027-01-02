@@ -19,12 +19,11 @@ type Janitor struct {
 	db                *store.Store
 	files             *storage.Files
 	admission         *scheduler.Admission
-	config            config.Config
 	Interval, PartAge time.Duration
 }
 
-func New(c config.Config, db *store.Store, f *storage.Files, a *scheduler.Admission) *Janitor {
-	return &Janitor{db: db, files: f, admission: a, config: c, Interval: time.Minute, PartAge: 6 * time.Hour}
+func New(_ config.Config, db *store.Store, f *storage.Files, a *scheduler.Admission) *Janitor {
+	return &Janitor{db: db, files: f, admission: a, Interval: time.Minute, PartAge: 6 * time.Hour}
 }
 
 // Recover must finish before starting any background writers or binding HTTP.
@@ -48,11 +47,6 @@ func (j *Janitor) Recover(ctx context.Context, b *backend.LocalBackend) error {
 		return err
 	}
 	if err = j.admission.Recover(ctx, b, boot, heartbeat); err != nil {
-		return err
-	}
-	// Interrupted tasks revoke their tokens in writeTerminal. Sweep any
-	// unrelated stale rows only after those transitions have committed.
-	if err = j.exec(ctx, "DELETE FROM task_tokens"); err != nil {
 		return err
 	}
 	return j.files.RecoverRuntime(j.admission.Cache())
@@ -95,7 +89,7 @@ func (j *Janitor) RunOnce(ctx context.Context) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	r := j.config.Retention
+	r := j.admission.Config().Retention
 	var result error
 	for _, uid := range users {
 		if err = ctx.Err(); err != nil {
@@ -113,7 +107,7 @@ func (j *Janitor) RunOnce(ctx context.Context) error {
 }
 
 func (j *Janitor) events(ctx context.Context, uid string, now time.Time) error {
-	r := j.config.Retention
+	r := j.admission.Config().Retention
 	// Determine the prefix on a read connection. New events only append
 	// higher sequence numbers. Advance the watermark with each short delete.
 	var last sql.NullInt64

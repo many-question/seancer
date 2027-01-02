@@ -124,6 +124,10 @@ Monitors, optimization loops, and similar workflows are all implemented this way
 | `capacity` | Optional. Snapshot of the scheduler ledger (`total_cpu`, `free_cpu`, `total_memory_mb`, `free_memory_mb`, `reserved_tasks`) representing live node-wide reservations |
 | `user_capacity` | Optional. Snapshot of the current user's aggregate reservations (`used_cpu`, `used_memory_mb`) across all three modes and effective headroom (`free_cpu`, `free_memory_mb` = `max(0, min(node_free, user_remaining))`) |
 
+#### Local drain state
+
+`GET /v1/info` includes `draining: true` during maintenance and may include a public `drain_reason` string. Missing fields mean normal admission and no reason. New local quotes, tasks and batches receive HTTP 503 with code `busy` and message `server is draining` or `server is draining: <reason>`. Existing request IDs retain their normal replay and conflict semantics. Queue dispatch, reads, cancellation, file operations, purge, relay forwarding and wallet synchronization continue.
+
 ### 2.2 `GET /v1/kinds` and `GET /v1/kinds/{kind}`
 
 Lists the task kinds provided by the server. Only four fields in a kind specification are required; the rest are provided by the server as needed.

@@ -36,7 +36,11 @@ isolation = "cgroup_bwrap"
 total_cpu = 4
 total_memory_mb = 8192
 pids_max = 256
-# cgroup_root = "/sys/fs/cgroup/seancer"  # Optional pre-delegated subtree
+# cgroup_bwrap live restart on systemd < 254 requires the dedicated sibling
+# Slice and ExecStartPre in seancerd.service plus the following setting:
+# cgroup_root = "/sys/fs/cgroup/seancer.slice/tasks"
+# On systemd >= 254 use DelegateSubgroup=daemon and leave cgroup_root empty.
+# Without either layout, drain before restarting with an empty cgroup_root.
 # bwrap_path = "/usr/bin/bwrap"           # Otherwise use native namespaces
 
 [kinds]

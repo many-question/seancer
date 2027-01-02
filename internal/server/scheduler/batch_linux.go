@@ -127,6 +127,11 @@ func (a *Admission) Batch(ctx context.Context, uid string, raw []byte) (proto.Ba
 		return out, err
 	}
 	if ids == nil {
+		a.settings.RLock()
+		defer a.settings.RUnlock()
+		if err := checkDrain(ctx, a.db.ReadDB()); err != nil {
+			return out, err
+		}
 		if int64(count) > a.c.Limits.Submit {
 			return out, reject(proto.Unsupported, "max_batch_submit exceeded")
 		}
@@ -138,7 +143,7 @@ func (a *Admission) Batch(ctx context.Context, uid string, raw []byte) (proto.Ba
 		if err != nil {
 			return out, err
 		}
-		limits, err := a.UserLimits(ctx, uid)
+		limits, err := a.userLimits(ctx, uid)
 		if err != nil {
 			return out, err
 		}
@@ -220,6 +225,9 @@ func (a *Admission) commitBatch(ctx context.Context, p *storage.PinStage, k requ
 	}
 	return p.CommitWithEvents(ctx, func(tx *sql.Tx) error {
 		now = store.Now()
+		if err := checkDrain(ctx, tx); err != nil {
+			return err
+		}
 		for i := range items {
 			v := &items[i]
 			deps, labels, err := a.relations(tx, uid, v.req, local)

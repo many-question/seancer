@@ -289,3 +289,24 @@ func (c Config) Info(id, user string, quota int64) proto.Info {
 	}
 	return info
 }
+
+// Reloadable compares the process identity, isolation and billing contracts.
+func (c Config) Reloadable(next Config) error {
+	oldServer, newServer := c.Server, next.Server
+	oldServer.Name = newServer.Name
+	switch {
+	case oldServer != newServer:
+		return errors.New("reload cannot change server settings other than name")
+	case c.Gateway.Enabled != next.Gateway.Enabled:
+		return errors.New("reload cannot change gateway.enabled")
+	case c.Price.Unit != next.Price.Unit:
+		return errors.New("reload cannot change price.unit")
+	case c.Budget.Enabled() != next.Budget.Enabled() || c.Budget.RefillAnchor != next.Budget.RefillAnchor:
+		return errors.New("reload cannot change budget activation or refill_anchor")
+	case c.Backend.Type != next.Backend.Type || c.Backend.Isolation != next.Backend.Isolation || c.Backend.CgroupRoot != next.Backend.CgroupRoot || c.Backend.BwrapPath != next.Backend.BwrapPath:
+		return errors.New("reload cannot change backend type or isolation settings")
+	case c.Kinds.PyRun != next.Kinds.PyRun:
+		return errors.New("reload cannot change enable_builtin_py_run")
+	}
+	return nil
+}

@@ -72,3 +72,20 @@ Deployments validate local artifacts first (binaries must carry an ELF header). 
 Run `seancer-ops ui` and open the full URL printed in the terminal. `--panel` switches to a compact layout, `--json` prints a single-line startup handshake, and `--exit-on-stdin-eof` exits cleanly when stdin closes. `--listen` defaults to `127.0.0.1:0` and accepts loopback addresses only. The printed URL contains a per-session secret token—do not share or log it.
 
 The **Cluster** tab shows node health, logs, and restart controls. The **Users & Keys** tab supports switching target nodes, copying newly issued keys immediately, and clearing the displayed key once the dialog closes. The **Deploy & PDKs** tab takes local paths on the machine running `seancer-ops`; double-check target nodes and overwrite options before submitting.
+
+### Maintenance
+
+```sh
+seancer-ops service reload --node worker-a
+seancer-ops drain on --node worker-a --reason "planned upgrade"
+seancer-ops status
+seancer-ops drain off --node worker-a
+```
+
+Status queries the entire fleet by default. Use `--all` with reload or drain to target the fleet. Reload runs `admin check` before `systemctl reload` on each target. Verify acceptance in the journal. SIGHUP can rotate inline gateway keys or switch to another variable already in the daemon environment. Restart the service to pick up changed values in a systemd `EnvironmentFile`. Drain blocks new local work until explicitly cleared. Check both running and queued counts before restarting.
+
+### Binary upgrades
+
+Install the unit with `KillMode=process` and `Delegate=yes` and run `systemctl daemon-reload` first. Drain legacy nodes before the first upgrade. Between shim-aware versions, replace the binary atomically and restart one node at a time, keeping the data root, database and cgroup layout unchanged. The CLI restart guard still checks running jobs. Use drain for a quiet window or restart the updated unit directly for a live handoff.
+
+Running jobs survive a daemon restart. Allow HTTP and relay clients to reconnect after a brief gap, typically 1–2 seconds. Check job IDs, progress and capacity before moving on. Stopping the unit alone leaves jobs running. A host reboot or a lost shim without a receipt still interrupts the job.

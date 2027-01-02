@@ -320,3 +320,37 @@ func TestLogsFile(t *testing.T) {
 		t.Fatalf("unexpected command: %v", r.calls)
 	}
 }
+
+func TestReloadAndDrain(t *testing.T) {
+	m, r := fixture(t)
+	c, e := parse([]string{"drain", "on", "--node", "entry", "--reason", "maintenance window"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.respond = func(host, s string) ([]byte, error) {
+		if !strings.Contains(s, "'drain' 'on' '--reason' 'maintenance window'") {
+			t.Error(s)
+		}
+		return []byte(`{"draining":true}`), nil
+	}
+	if res, err := m.Execute(t.Context(), c.action, c.Options); err != nil || !res.OK {
+		t.Fatal(res, err)
+	}
+	st, e := adminStatus(statusLine + ` draining=true drain_reason="maintenance running=9"`)
+	if e != nil || st["draining"] != true || st["running"] != int64(0) || st["drain_reason"] != "maintenance running=9" {
+		t.Fatal(st, e)
+	}
+	r.respond = nil
+	r.calls = nil
+	if res, err := m.Execute(t.Context(), "service reload", Options{Node: "entry"}); err != nil || !res.OK {
+		t.Fatal(res, err)
+	}
+	if len(r.calls) != 3 || !strings.Contains(r.calls[0], "'check'") || !strings.Contains(r.calls[1], "reload") || !strings.Contains(r.calls[2], "is-active") {
+		t.Fatal(r.calls)
+	}
+	r.calls = nil
+	r.respond = func(string, string) ([]byte, error) { return nil, errors.New("bad config") }
+	if res, _ := m.Execute(t.Context(), "service reload", Options{Node: "entry"}); res.OK || len(r.calls) != 1 {
+		t.Fatal(res)
+	}
+}

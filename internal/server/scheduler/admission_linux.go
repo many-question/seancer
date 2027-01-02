@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/many-question/seancer/internal/idgen"
@@ -29,6 +31,7 @@ type ImmediateExecutor interface {
 }
 
 type Admission struct {
+	settings       sync.RWMutex
 	c              config.Config
 	db             *store.Store
 	files          *storage.Files
@@ -42,6 +45,8 @@ type Admission struct {
 	work           sync.WaitGroup
 	wake           chan struct{}
 	stop           chan struct{}
+	detaching      atomic.Bool
+	survivors      []survivor
 	backend        backend.Backend
 	cache          *storage.Cache
 	slots          sync.Map
@@ -55,6 +60,38 @@ func New(c config.Config, db *store.Store, f *storage.Files, r *kinds.Registry, 
 	db.Configure(c)
 	cache := f.NewCache(storage.UnpackLimits{Bytes: c.Retention.Unpack, Files: c.Retention.Files})
 	return &Admission{c: c, db: db, files: f, registry: r, executor: e, Ledger: NewLedger(c), cache: cache}
+}
+
+func (a *Admission) Config() config.Config {
+	a.settings.RLock()
+	defer a.settings.RUnlock()
+	return a.c
+}
+
+// Reload publishes the validated registry and HTTP routes together with the
+// admission policy. Existing calls wait outside this critical section.
+func (a *Admission) Reload(ctx context.Context, c config.Config, r *kinds.Registry, publish func()) error {
+	a.settings.Lock()
+	defer a.settings.Unlock()
+	if err := a.c.Reloadable(c); err != nil {
+		return err
+	}
+	if err := a.checkQueuedKinds(ctx, r); err != nil {
+		return err
+	}
+	if err := a.db.Reload(ctx, c); err != nil {
+		return err
+	}
+	a.Ledger.resize(c)
+	a.files.SetUploadLimit(c.Limits.Upload)
+	a.cache.SetLimits(storage.UnpackLimits{Bytes: c.Retention.Unpack, Files: c.Retention.Files})
+	if b, ok := a.backend.(*backend.LocalBackend); ok {
+		b.SetLimits(time.Duration(c.Backend.Grace)*time.Second, c.Backend.PidsMax)
+	}
+	a.c, a.registry = c, r
+	publish()
+	a.signal()
+	return nil
 }
 
 func (a *Admission) Submit(ctx context.Context, uid string, raw []byte) (proto.Task, error) {
@@ -79,6 +116,12 @@ func (a *Admission) Submit(ctx context.Context, uid string, raw []byte) (proto.T
 		return a.replay(ctx, uid, old["_"], unlock)
 	}
 
+	a.settings.RLock()
+	releaseConfig := sync.OnceFunc(a.settings.RUnlock)
+	defer releaseConfig()
+	if err = checkDrain(ctx, a.db.ReadDB()); err != nil {
+		return t, err
+	}
 	var r proto.TaskRequest
 	if err = decode(raw, &r); err != nil {
 		return t, err
@@ -103,6 +146,7 @@ func (a *Admission) Submit(ctx context.Context, uid string, raw []byte) (proto.T
 	release := a.tasks.lock(requestKey{uid, id})
 	defer func() { release() }()
 	slot, err := a.admit(ctx, uid, id, hash, r)
+	releaseConfig()
 	if err != nil {
 		return t, err
 	}
@@ -202,7 +246,7 @@ func (a *Admission) relations(tx *sql.Tx, uid string, r proto.TaskRequest, local
 }
 
 func (a *Admission) admit(ctx context.Context, uid, id, hash string, r proto.TaskRequest) (*Reservation, error) {
-	limits, err := a.UserLimits(ctx, uid)
+	limits, err := a.userLimits(ctx, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +278,9 @@ func (a *Admission) admit(ctx context.Context, uid, id, hash string, r proto.Tas
 	}
 	err = p.Commit(ctx, func(tx *sql.Tx) error {
 		now := store.Now()
+		if err := checkDrain(ctx, tx); err != nil {
+			return err
+		}
 		deps, labels, err := a.relations(tx, uid, r, nil)
 		if err != nil {
 			return err
@@ -388,4 +435,29 @@ func insertDeps(tx *sql.Tx, id string, deps map[string]bool) error {
 		}
 	}
 	return nil
+}
+
+func sameVersion(a, b *string) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
+// Called under settings.Lock so no new submission can slip past validation.
+func (a *Admission) checkQueuedKinds(ctx context.Context, r *kinds.Registry) error {
+	rows, err := a.db.ReadDB().QueryContext(ctx, "SELECT DISTINCT kind,kind_version FROM tasks WHERE state='queued' AND is_deleted=0")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind string
+		var version *string
+		if err = rows.Scan(&kind, &version); err != nil {
+			return err
+		}
+		m, ok := r.Lookup(kind)
+		if !ok || !sameVersion(m.Version, version) {
+			return fmt.Errorf("reload cannot remove or change the version of queued kind %q", kind)
+		}
+	}
+	return rows.Err()
 }

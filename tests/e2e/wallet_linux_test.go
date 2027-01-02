@@ -168,6 +168,7 @@ func TestCreditRecovery(t *testing.T) {
 	check(t, d.cmd.Process.Kill())
 	d.cmd.Wait()
 	d.cmd = nil
+	killShim(t, db.ReadDB(), task.ID)
 	var posted float64
 	check(t, db.ReadDB().QueryRow("SELECT credit_balance FROM users WHERE username='alice'").Scan(&posted))
 	if posted != u.Budget.PostedBalance {

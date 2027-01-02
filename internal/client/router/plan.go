@@ -86,6 +86,14 @@ func value(v *string) string {
 func exceeds(v, max int64) bool { return max > 0 && v > max }
 
 func (c *Candidate) filter(ctx context.Context, r *Router, j *job) error {
+	if reason, ok := j.drained[c.Server]; ok {
+		c.exclude("draining", reason)
+		return nil
+	}
+	if c.info.Draining {
+		c.exclude("draining", c.info.DrainReason)
+		return nil
+	}
 	if b := c.usage.Budget; b != nil && b.Balance <= 0 {
 		c.exclude("over_limit", "compute budget exhausted until at least "+b.NextRefillAt.String())
 		return nil

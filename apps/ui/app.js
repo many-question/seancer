@@ -29,6 +29,9 @@ const hint = text=>el('span','muted',text)
 const empty = text=>box('empty',text)
 const dot = state=>el('i','dot '+state)
 const badge = text=>el('small','badge',text)
+function drainBadge(n) {
+  return n.info?.draining?el('small','badge draining',tr('draining')):null
+}
 function priceBadge(n) {
   const m=n.info?.price?.multiplier
   if(!(m>0))return null
@@ -119,8 +122,8 @@ function clusterCard({entry,workers}) {
     const ownWallet=!isEntry&&nb&&!sameWallet(nb,b)
     const cap=capSummary(n)
     return button([
-      box('inline',dot(n.status),el('b','',n.name),el('small',isEntry?'badge':'badge subtle',isEntry?tr('entry'):tr('relay')),priceBadge(n)),
-      box('meta',hint(status(n)),cap?hint(cap):null),
+      box('inline',dot(n.status),el('b','',n.name),el('small',isEntry?'badge':'badge subtle',isEntry?tr('entry'):tr('relay')),priceBadge(n),drainBadge(n)),
+      box('meta',hint(status(n,true)),cap?hint(cap):null),
       ownWallet?hint(tr('ownCredit')+' '+credit(nb.balance)+' '+nb.unit):null
     ],()=>go(signal=>node(signal,n.name)),'cluster-node')
   }))
@@ -216,9 +219,15 @@ function remember(list) {
   for (const e of [...list,...events]) map.set(JSON.stringify([e.server,e.seq,!!e.gap]),e)
   events = [...map.values()].sort((a,b)=>(b.time||'').localeCompare(a.time||'')).slice(0,300)
 }
-function status(n) {
+function status(n,withBadge=false) {
   if(n.status!=='online') return stateLabel(n.status)
-  return [n.running && tr('runningCount',{n:n.running}), n.queued && tr('queuedCount',{n:n.queued})].filter(Boolean).join(' · ') || tr('online')
+  const counts=[n.running && tr('runningCount',{n:n.running}),n.queued && tr('queuedCount',{n:n.queued})]
+  if(n.info?.draining){
+    const detail=[...counts,n.info.drain_reason].filter(Boolean)
+    if(!withBadge || !detail.length)detail.unshift(tr('draining'))
+    return detail.join(' · ')
+  }
+  return counts.filter(Boolean).join(' · ') || tr('online')
 }
 function tasks(rows) {
   return box('card list',...rows.map(t=>button([dot(t.state),box('grow',box('inline',el('b','',t.kind),
@@ -348,8 +357,8 @@ function drawDashboard() {
   if(standalone.length)fleet.append(box('nodes',...standalone.map(n=>{
     const b=n.usage?.budget, cap=capSummary(n)
     return button([
-      box('inline',dot(n.status),el('b','',n.name),n.relay_via?badge(tr('via',{name:n.relay_via})):null,priceBadge(n)),
-      hint([status(n),cap].filter(Boolean).join(' · ')),
+      box('inline',dot(n.status),el('b','',n.name),n.relay_via?badge(tr('via',{name:n.relay_via})):null,priceBadge(n),drainBadge(n)),
+      hint([status(n,true),cap].filter(Boolean).join(' · ')),
       b?hint(tr('balance')+' '+credit(b.balance)+' / '+credit(b.cap)+' '+b.unit):null
     ],()=>go(signal=>node(signal,n.name)),'card node')
   })))
@@ -477,9 +486,9 @@ function placement(content,{explain:p,retry={}}) {
     const results={accepted:tr('accepted'),rejected:tr('rejected'),queued_withdrawn:tr('withdrawn')}
     const list=box('card list')
     for(const c of p.candidates){
-      const status=c.excluded?el('small','badge subtle',tr('excluded')):badge(c.start_now?tr('startNow'):tr('queueRequired'))
+      const status=c.excluded==='draining'?el('small','badge draining',tr('draining')):c.excluded?el('small','badge subtle',tr('excluded')):badge(c.start_now?tr('startNow'):tr('queueRequired'))
       const rate=c.price_unit?c.compute_per_min+' '+c.price_unit+'/min':tr('noQuote')
-      const result=c.excluded||results[c.tried]||(c.tried?stateLabel(c.tried):tr('untried'))
+      const result=c.excluded==='draining'?'':c.excluded||results[c.tried]||(c.tried?stateLabel(c.tried):tr('untried'))
       list.append(box('pad',box('line wrap',el('b','',c.server),status,hint(rate)),
         hint([result,c.detail].filter(Boolean).join(' · '))))
     }

@@ -142,3 +142,6 @@ func echo() Manifest {
  }}`),
 		Examples: []proto.Example{{Title: "Return a passing verdict", Task: proto.TaskRequest{Kind: "echo", Mode: proto.Call, Resources: resources, Params: json.RawMessage(`{"verdict":"pass"}`)}}}}}
 }
+
+// Names never executes catalog commands (including during offline checks).
+func (r *Registry) Names() []string { return slices.Sorted(maps.Keys(r.entries)) }

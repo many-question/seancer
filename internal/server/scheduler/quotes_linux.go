@@ -55,7 +55,7 @@ func decode(raw []byte, v any) error {
 	return nil
 }
 
-func (a *Admission) UserLimits(ctx context.Context, uid string) (store.UserLimits, error) {
+func (a *Admission) userLimits(ctx context.Context, uid string) (store.UserLimits, error) {
 	return a.db.UserLimits(ctx, uid, store.UserLimits{CPU: a.c.Limits.MaxUserCPU, MemoryMB: a.c.Limits.MaxUserMemoryMB})
 }
 func checkLimits(l store.UserLimits, r proto.Resources) error {
@@ -84,9 +84,26 @@ func (a *Admission) checkCredit(tx *sql.Tx, uid string, now time.Time) error {
 
 const activeSQL = `SELECT count(*) FROM tasks WHERE user_id=? AND state IN ('queued','running') AND is_deleted=0`
 
+func checkDrain(ctx context.Context, q store.DrainReader) error {
+	d, err := store.ReadDrain(ctx, q)
+	if err != nil || !d.Draining {
+		return err
+	}
+	msg := "server is draining"
+	if d.Reason != "" {
+		msg += ": " + d.Reason
+	}
+	return reject(proto.Busy, msg)
+}
+
 func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Quote, error) {
 	var r proto.QuoteRequest
 	var q proto.Quote
+	a.settings.RLock()
+	defer a.settings.RUnlock()
+	if err := checkDrain(ctx, a.db.ReadDB()); err != nil {
+		return q, err
+	}
 	if err := decode(raw, &r); err != nil {
 		return q, err
 	}
@@ -98,7 +115,7 @@ func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Qu
 		count = min(*r.Count, a.c.Quotes.Max)
 	}
 	q.Kind, q.KindVersion, q.Mode, q.Resources = r.Kind, r.KindVersion, r.Mode, r.Resources
-	limits, err := a.UserLimits(ctx, uid)
+	limits, err := a.userLimits(ctx, uid)
 	if err != nil {
 		return q, err
 	}
@@ -106,7 +123,7 @@ func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Qu
 		return q, err
 	}
 	q.StartNow = a.Ledger.CanStartNow(uid, r.Mode, r.Resources, limits)
-	if a.db.Managed || a.db.Budget.Enabled() || q.StartNow && r.Mode == proto.Batch {
+	if a.db.Managed || a.db.CurrentBudget().Enabled() || q.StartNow && r.Mode == proto.Batch {
 		if err = a.db.ReadTx(ctx, func(tx *sql.Tx) error {
 			if err := a.checkCredit(tx, uid, store.Now()); err != nil {
 				return err
@@ -129,6 +146,9 @@ func (a *Admission) Quote(ctx context.Context, uid string, raw []byte) (proto.Qu
 	}
 	err = a.db.WriteTx(ctx, func(tx *sql.Tx) error {
 		now := store.Now()
+		if err := checkDrain(ctx, tx); err != nil {
+			return err
+		}
 		if err := a.checkCredit(tx, uid, now); err != nil {
 			return err
 		}
@@ -178,4 +198,38 @@ func (a *Admission) consume(tx *sql.Tx, uid string, r proto.TaskRequest, count i
 		q.ExpiresAt, err = time.Parse(time.RFC3339Nano, expiry)
 	}
 	return q, err
+}
+
+func (a *Admission) Info(ctx context.Context, u store.User) (proto.Info, error) {
+	a.settings.RLock()
+	defer a.settings.RUnlock()
+	info := a.c.Info(a.db.InstanceID, u.Name, u.Quota)
+	limits, err := a.userLimits(ctx, u.ID)
+	if err != nil {
+		return info, err
+	}
+	capacity, available := a.Ledger.snapshot(u.ID, limits)
+	if limits.CPU > 0 || limits.MemoryMB > 0 {
+		info.UserCapacity = &available
+		info.Limits.MaxUserCPU, info.Limits.MaxUserMemoryMB = limits.CPU, limits.MemoryMB
+		for _, v := range []*proto.Resources{info.Limits.Call, info.Limits.Batch, &info.Limits.Service.Resources} {
+			if limits.CPU > 0 {
+				v.CPU = min(v.CPU, limits.CPU)
+			}
+			if limits.MemoryMB > 0 {
+				v.MemoryMB = min(v.MemoryMB, limits.MemoryMB)
+			}
+		}
+	}
+	info.Capacity = new(publicCapacity(capacity))
+	if len(a.c.Price.Tiers) > 0 {
+		host := a.SampleHostMetrics()
+		info.HostLoad = host.Load
+		info.Price.Multiplier = a.priceMultiplierFor(capacity, host)
+	} else {
+		info.HostLoad = HostLoad()
+	}
+	d, err := store.ReadDrain(ctx, a.db.ReadDB())
+	info.Draining, info.DrainReason = d.Draining, d.Reason
+	return info, err
 }

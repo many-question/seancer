@@ -349,21 +349,53 @@ type spreadPart struct {
 }
 
 func (a *claim) startSpread(ctx context.Context, j *job) (Result, error) {
+	// Only a definite drain rejection on a fresh submission permits moving
+	// pending components. Replays always use the persisted identity and body.
+	j.drained = map[string]string{}
 	res := Result{RunID: a.id}
-	plan, err := a.spread(ctx, j)
-	if err != nil {
-		return res, err
+	var accepted []*spreadPart
+	var placements []Placement
+	for {
+		res.FailedServer = ""
+		plan, err := a.spread(ctx, j)
+		if err != nil {
+			return res, err
+		}
+		frozen := &frozenSpread{Version: 1, Parts: slices.Clone(accepted)}
+		if err = a.freeze(ctx, j, plan, frozen, placements, &res); err != nil {
+			return res, err
+		}
+		res, err = a.resumeSpread(ctx, frozen)
+		reason, ok := draining(err)
+		if !ok || a.run.RequestID != "" {
+			return res, err
+		}
+		j.drained[res.FailedServer] = reason
+		j.names = slices.Sorted(slices.Values(res.Pending))
+		for _, part := range frozen.Parts[len(accepted):] {
+			if part.State == "accepted" {
+				accepted = append(accepted, part)
+			}
+		}
+		for _, p := range plan.Placements {
+			if _, ok := res.Handles[p.Names[0]]; ok {
+				placements = append(placements, p)
+			}
+		}
 	}
-	frozen := &frozenSpread{Version: 1}
+}
+
+func (a *claim) freeze(ctx context.Context, j *job, plan *SpreadPlan, frozen *frozenSpread, accepted []Placement, res *Result) error {
+	var err error
 	for _, c := range plan.targets {
 		part := &spreadPart{Server: c.Server, Instance: c.info.InstanceID, User: c.info.User, Names: slices.Sorted(maps.Keys(c.Tasks)), State: "pending", Expires: c.expires, client: c.client}
 		part.Body, err = json.Marshal(proto.BatchTaskRequest{Tasks: c.Tasks, Extensions: j.req.Extensions})
 		if err != nil {
-			return res, err
+			return err
 		}
 		var check proto.BatchTaskRequest
 		if err = proto.DecodeRequest(part.Body, &check); err != nil {
-			return res, fail(2, "bad_request", err)
+			return fail(2, "bad_request", err)
 		}
 		sub := *j
 		sub.names = part.Names
@@ -387,19 +419,17 @@ func (a *claim) startSpread(ctx context.Context, j *job) (Result, error) {
 			c.Tasks = nil
 		}
 	}
-	a.run.ExplainJSON, err = json.Marshal(Placement{Spread: &SpreadPlan{Placements: plan.Placements}})
+	a.run.ExplainJSON, err = json.Marshal(Placement{Spread: &SpreadPlan{Placements: append(accepted, plan.Placements...)}})
 	if err != nil {
-		return res, err
+		return err
 	}
 	for _, c := range plan.targets {
 		if err = c.Uploads.Upload(ctx, c.client, a.State, c.info); err != nil {
-			return res, err
+			res.FailedServer = c.Server
+			return err
 		}
 	}
-	if err = a.persistSpread(ctx, frozen, state.Submission{}); err != nil {
-		return res, err
-	}
-	return a.resumeSpread(ctx, frozen)
+	return a.persistSpread(ctx, frozen, state.Submission{})
 }
 
 func (a *claim) persistSpread(ctx context.Context, f *frozenSpread, s state.Submission) error {
@@ -538,8 +568,8 @@ func (a *claim) sendPart(ctx context.Context, f *frozenSpread, p *spreadPart) (R
 		if api.IsUnknownSubmit(err) || errors.As(err, &ae) && ae.StatusCode == 502 {
 			return empty, fail(5, "submit_unknown", err)
 		}
-		// A definite rejection of the first exchange allows a new ID only on
-		// the same frozen target. Never clear a previously ambiguous exchange.
+		// Only a definite first rejection unlocks the submission. A fresh
+		// drain rejection can then replan the remaining components.
 		p.Body = body
 		if ae != nil && ae.ErrorResponse.Error.Code == proto.QuoteInvalid {
 			p.Expires = time.Now()

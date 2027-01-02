@@ -17,19 +17,24 @@ const GateTTL = 10 * time.Second
 func (s *Store) Configure(c config.Config) error {
 	s.Budget, s.Unit = c.Budget, c.Price.Unit
 	s.Managed = c.Server.ClusterWallet && c.Gateway.Enabled
-	s.relays = nil
+	s.relays = activeRelays(c)
 	if s.Managed && s.meterUnit != "" && s.meterUnit != s.Unit {
 		return errors.New("cluster meter unit changed")
 	}
-	if c.Server.ClusterWallet && !s.Managed {
-		s.relays = map[string]bool{}
+	return nil
+}
+
+func activeRelays(c config.Config) map[string]string {
+	var relays map[string]string
+	if c.Server.ClusterWallet && !c.Gateway.Enabled {
+		relays = map[string]string{}
 		for _, r := range c.Relays {
 			if !r.Disabled {
-				s.relays[r.Name] = true
+				relays[r.Name] = r.URL
 			}
 		}
 	}
-	return nil
+	return relays
 }
 
 func (s *Store) startCluster(tx *sql.Tx, now time.Time) error {
@@ -47,7 +52,10 @@ func (s *Store) startCluster(tx *sql.Tx, now time.Time) error {
 			return err
 		}
 	}
-	if s.relays == nil {
+	return s.retireSources(tx, s.relays)
+}
+func (s *Store) retireSources(tx *sql.Tx, relays map[string]string) error {
+	if relays == nil {
 		return nil
 	}
 	rows, err := tx.Query("SELECT relay_name,unit FROM cluster_sources WHERE relay_name IS NOT NULL")
@@ -61,7 +69,7 @@ func (s *Store) startCluster(tx *sql.Tx, now time.Time) error {
 		if err = rows.Scan(&name, &unit); err != nil {
 			return err
 		}
-		if !s.relays[name] || unit != s.Unit {
+		if target, ok := relays[name]; !ok || target != s.relays[name] || unit != s.Unit {
 			retired = append(retired, name)
 		}
 	}
@@ -221,7 +229,7 @@ func (s *Store) Credits(ctx context.Context, relay, uid string) (SyncRequest, er
 }
 
 func (s *Store) ImportSample(ctx context.Context, relay string, m Sample) error {
-	if !s.relays[relay] || m.Version != 1 || m.InstanceID == "" || m.InstanceID == s.InstanceID || m.Unit != s.Unit || m.Users == nil || m.SampledAt.IsZero() {
+	if _, active := s.sources()[relay]; !active || m.Version != 1 || m.InstanceID == "" || m.InstanceID == s.InstanceID || m.Unit != s.Unit || m.Users == nil || m.SampledAt.IsZero() {
 		return errors.New("invalid cluster sample or currency mismatch")
 	}
 	return s.WriteTx(ctx, func(tx *sql.Tx) error {

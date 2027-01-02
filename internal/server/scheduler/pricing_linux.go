@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/many-question/seancer/internal/proto"
+	"github.com/many-question/seancer/internal/server/store"
 )
 
 func HostLoad() *proto.HostLoad {
@@ -60,15 +61,14 @@ func (a *Admission) SampleHostMetrics() HostMetrics {
 	return HostMetrics{Load: HostLoad(), TotalMemoryMB: total, UsedMemoryMB: used}
 }
 
-func (a *Admission) PriceMultiplierFor(c proto.Capacity, host HostMetrics) float64 {
+func (a *Admission) priceMultiplierFor(c proto.Capacity, host HostMetrics) float64 {
 	return a.multiplierFor(c, host, 0, 0)
 }
 
 func (a *Admission) CurrentPriceMultiplier() float64 {
-	if len(a.c.Price.Tiers) == 0 {
-		return 1
-	}
-	return a.multiplierFor(a.Ledger.Snapshot(), a.SampleHostMetrics(), 0, 0)
+	a.settings.RLock()
+	defer a.settings.RUnlock()
+	return a.projectedMultiplier(0, 0)
 }
 
 // Sample before taking the SQLite writer or reserving the incoming task.
@@ -77,7 +77,8 @@ func (a *Admission) projectedMultiplier(addCPU, addMemoryMB float64) float64 {
 	if len(a.c.Price.Tiers) == 0 {
 		return 1
 	}
-	return a.multiplierFor(a.Ledger.Snapshot(), a.SampleHostMetrics(), addCPU, addMemoryMB)
+	capacity, _ := a.Ledger.snapshot("", store.UserLimits{})
+	return a.multiplierFor(capacity, a.SampleHostMetrics(), addCPU, addMemoryMB)
 }
 
 func (a *Admission) multiplierFor(c proto.Capacity, host HostMetrics, addCPU, addMemoryMB float64) float64 {

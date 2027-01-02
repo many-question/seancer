@@ -109,9 +109,18 @@ StateDirectory=seancer
 StateDirectoryMode=0700
 UMask=0077
 Delegate=yes
+# For cgroup_bwrap choose ONE layout before starting jobs.
+# systemd >= 254 with empty backend.cgroup_root:
+# DelegateSubgroup=daemon
+# Older systemd with backend.cgroup_root="/sys/fs/cgroup/seancer.slice/tasks":
+# Slice=seancer.slice
+# ExecStartPre=+/bin/sh -ec 'cd /sys/fs/cgroup/seancer.slice && mkdir -p tasks && echo "+cpu +memory +pids" > tasks/cgroup.subtree_control && chown seancer cgroup.procs tasks tasks/cgroup.procs tasks/cgroup.subtree_control'
 TasksMax=infinity
 EnvironmentFile=-/etc/seancer/seancerd.env
 ExecStart=/usr/local/bin/seancerd serve --config /etc/seancer/server.toml
+ExecReload=/bin/kill -HUP $MAINPID
+# Leave detached task shims alive when stopping the daemon.
+KillMode=process
 Restart=on-failure
 
 [Install]
@@ -233,3 +242,16 @@ The repository's `adapters/layout.calibre-drc`, `adapters/layout.calibre-lvs`, a
 4. **Static Rule Localization Boundaries**:
    - Multi-metal stacks, check categories, and RC parasitic corners must each be pre-frozen as separate static `rule` files; adapters do not allow dynamic `#DEFINE` / `VARIABLE` injection.
    - The localizing rewriter edits only top-level standalone SVRF I/O statements in the primary rule file (or direct statements inside the first `tvf::VERBATIM { ... }` block of `#!tvf` decks), prepending them when absent, and preserves `#ENCRYPT ... #ENDCRYPT` encrypted blocks byte-for-byte. Therefore, any I/O declarations managed by Seancer must reside at the unencrypted top level, and internal `INCLUDE` references must resolve properly when executed from the isolated temporary run directory (use fixed paths pointing into the read-only rule tree in site static decks).
+
+### Reload boundaries
+
+`seancer-ops service reload --node worker-a` checks configuration and manifests before sending SIGHUP through systemd. Check the journal for the outcome. SIGHUP can rotate inline gateway keys or switch to another variable already in the daemon environment. Restart the service to pick up changed values in a systemd `EnvironmentFile`. Reload supports manifests, resources, limits, retention, pricing, quotes, budget amounts and period, relay destinations, gateway credentials, backend capacity, PID limit and kill grace. Changing identity, listen address, storage paths, internal URL, cluster or gateway role, currency, wallet activation or anchor, isolation or built-in Python support requires restart. A rejected reload keeps the old settings. Correct the files before running admin commands.
+
+`KillMode=process` lets task shims survive a daemon restart. Keep `Delegate=yes` and the same cgroup root, storage and service account. Run `systemctl daemon-reload` after installing the unit. Check the original task handles after restarting. Allow short HTTP and relay retries. Drain first for a legacy daemon, a host reboot or a complete shutdown.
+
+For live restarts with `cgroup_bwrap`, choose one layout in the service template.
+
+- On systemd 254 or newer, set `DelegateSubgroup=daemon` with `Delegate=yes` and leave `backend.cgroup_root` empty. The daemon starts in the leaf and uses its delegated parent for task groups.
+- On older systems (including systemd 249 and 252), enable the template's `Slice=seancer.slice` and privileged `ExecStartPre=+` lines and set `backend.cgroup_root = "/sys/fs/cgroup/seancer.slice/tasks"`. Use a dedicated slice for this service only. The pre-start command enables controllers in the sibling task subtree and grants the service account migration rights via the common ancestor's `cgroup.procs`. Keep the service cgroup itself a leaf. Reserve `seancer-*` under the task root for this daemon. Recovery removes abandoned task groups there.
+
+With an empty root and no `DelegateSubgroup`, drain fully before restarting. Live task groups can prevent systemd from starting the new daemon in the service root (status `219/CGROUP`). Drain before changing layouts and run `systemctl daemon-reload` after updating the unit.
