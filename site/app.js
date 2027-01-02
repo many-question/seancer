@@ -398,6 +398,11 @@ applyLang(initial, false);
   const OUTER_ORBIT = 0.402;
   const MAX_WAVES = 8;
   const MAX_SLOT_PULSES = 4;
+  const MAX_DPR = 2;
+  const MIN_FRAME_MS = 31;
+  const LINK_STEPS = 12;
+  const MAX_FRAME_ERRORS = 4;
+  const linkCoords = new Float32Array((LINK_STEPS + 1) * 2);
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const easeOutCubic = t => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
@@ -469,7 +474,8 @@ applyLang(initial, false);
   let coreGlow = 0;
   let lastGlowWritten = -1;
   let rafId = null;
-  let lastFrameTs = 0;
+  let lastFrameTs = null;
+  let frameErrors = 0;
   let staticPreset = 0;
   let inView = true;
 
@@ -687,6 +693,8 @@ applyLang(initial, false);
       chosen[i].wake = { wave, jitter: i * 0.035 };
       chosen[i].cooldown = 0;
     }
+
+    ensureRunning();
   }
 
   function emitAmbientWave() {
@@ -1018,10 +1026,12 @@ applyLang(initial, false);
       const endT = t0 + (1 - t0) * reach;
       if (endT - startT < 0.01) continue;
 
-      const steps = 20;
+      const span = endT - startT;
       ctx.beginPath();
-      for (let k = 0; k <= steps; k++) {
-        const pt = quadPoint(g, startT + ((endT - startT) * k) / steps);
+      for (let k = 0; k <= LINK_STEPS; k++) {
+        const pt = quadPoint(g, startT + (span * k) / LINK_STEPS);
+        linkCoords[k * 2] = pt.x;
+        linkCoords[k * 2 + 1] = pt.y;
         if (k === 0) ctx.moveTo(pt.x, pt.y);
         else ctx.lineTo(pt.x, pt.y);
       }
@@ -1029,10 +1039,17 @@ applyLang(initial, false);
       ctx.lineWidth = 4.4 * s.depth;
       ctx.stroke();
 
-      const grad = ctx.createLinearGradient(g.cx, g.cy, g.x, g.y);
-      grad.addColorStop(0, `rgba(${RGB.cyan}, ${(0.48 * alpha).toFixed(3)})`);
-      grad.addColorStop(1, `rgba(${accent}, ${(0.34 * alpha).toFixed(3)})`);
-      ctx.strokeStyle = grad;
+      ctx.strokeStyle = `rgba(${accent}, ${(0.35 * alpha).toFixed(3)})`;
+      ctx.lineWidth = 1.15 * s.depth;
+      ctx.stroke();
+
+      const innerSteps = LINK_STEPS >> 1;
+      ctx.beginPath();
+      ctx.moveTo(linkCoords[0], linkCoords[1]);
+      for (let k = 1; k <= innerSteps; k++) {
+        ctx.lineTo(linkCoords[k * 2], linkCoords[k * 2 + 1]);
+      }
+      ctx.strokeStyle = `rgba(${RGB.cyan}, ${((s.tone === 'cyan' ? 0.18 : 0.24) * alpha).toFixed(3)})`;
       ctx.lineWidth = 1.15 * s.depth;
       ctx.stroke();
 
@@ -1049,14 +1066,20 @@ applyLang(initial, false);
         const outTone = s.tone === 'azure' ? 'azure' : 'cyan';
         const pTone = pulse.dir > 0 ? outTone : 'amber';
         const pRgb = RGB[pTone];
+        const midX = (tail.x + head.x) * 0.5;
+        const midY = (tail.y + head.y) * 0.5;
 
-        const tg = ctx.createLinearGradient(tail.x, tail.y, head.x, head.y);
-        tg.addColorStop(0, `rgba(${pRgb}, 0)`);
-        tg.addColorStop(1, `rgba(${pRgb}, ${(0.84 * pa).toFixed(3)})`);
-        ctx.strokeStyle = tg;
-        ctx.lineWidth = 2.2 * s.depth;
+        ctx.strokeStyle = `rgba(${pRgb}, ${(0.24 * pa).toFixed(3)})`;
+        ctx.lineWidth = 1.6 * s.depth;
         ctx.beginPath();
         ctx.moveTo(tail.x, tail.y);
+        ctx.lineTo(head.x, head.y);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(${pRgb}, ${(0.68 * pa).toFixed(3)})`;
+        ctx.lineWidth = 2.2 * s.depth;
+        ctx.beginPath();
+        ctx.moveTo(midX, midY);
         ctx.lineTo(head.x, head.y);
         ctx.stroke();
 
@@ -1146,12 +1169,26 @@ applyLang(initial, false);
     syncCore(breath);
   }
 
+  function isStageVisible() {
+    if (stage.isConnected === false) return false;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    if (vh <= 0 || vw <= 0) return false;
+    return rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw;
+  }
+
+  function shouldRun() {
+    return !reduced && inView && !document.hidden;
+  }
+
   function resizeCanvas() {
     const rect = stage.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     width = rect.width;
     height = rect.height;
-    dpr = Math.min(window.devicePixelRatio || 1, 3);
+    dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1166,19 +1203,49 @@ applyLang(initial, false);
     if (reduced || rafId === null) renderFrame();
   }
 
-  function tick(ts) {
-    if (!lastFrameTs) lastFrameTs = ts;
-    const dt = Math.min((ts - lastFrameTs) / 1000, 0.05);
-    lastFrameTs = ts;
-    updateSimulation(dt);
-    renderFrame();
+  function scheduleFrame() {
+    if (rafId !== null) return;
     rafId = window.requestAnimationFrame(tick);
   }
 
+  function tick(ts) {
+    rafId = null;
+    if (!shouldRun()) return;
+    const now = typeof ts === 'number' && Number.isFinite(ts) ? ts : performance.now();
+    if (lastFrameTs !== null) {
+      const elapsedMs = now - lastFrameTs;
+      if (elapsedMs >= 0 && elapsedMs < MIN_FRAME_MS) {
+        scheduleFrame();
+        return;
+      }
+    }
+    const dt = lastFrameTs === null ? 0 : clamp((now - lastFrameTs) / 1000, 0, 0.05);
+    lastFrameTs = now;
+    try {
+      updateSimulation(dt);
+      renderFrame();
+      frameErrors = 0;
+    } catch (_) {
+      frameErrors += 1;
+      try {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([]);
+        ctx.lineDashOffset = 0;
+      } catch (__) {}
+      if (frameErrors >= MAX_FRAME_ERRORS) {
+        lastFrameTs = null;
+        return;
+      }
+    }
+    if (shouldRun()) scheduleFrame();
+  }
+
   function startLoop() {
-    if (rafId !== null || reduced || !inView || document.hidden) return;
-    lastFrameTs = 0;
-    rafId = window.requestAnimationFrame(tick);
+    if (rafId !== null || !shouldRun()) return;
+    lastFrameTs = null;
+    frameErrors = 0;
+    scheduleFrame();
   }
 
   function stopLoop() {
@@ -1186,6 +1253,23 @@ applyLang(initial, false);
       window.cancelAnimationFrame(rafId);
       rafId = null;
     }
+    lastFrameTs = null;
+  }
+
+  function ensureRunning() {
+    if (reduced || document.hidden) {
+      stopLoop();
+      return;
+    }
+    inView = isStageVisible();
+    if (!inView) {
+      stopLoop();
+      return;
+    }
+    if (width <= 0 || height <= 0 || canvas.width === 0 || canvas.height === 0) {
+      resizeCanvas();
+    }
+    startLoop();
   }
 
   if (coreTrigger) {
@@ -1196,8 +1280,10 @@ applyLang(initial, false);
   stage.addEventListener('pointermove', e => {
     if (reduced || e.pointerType === 'touch') return;
     const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     pointer.targetX = clamp(((e.clientX - rect.left) / rect.width - 0.5) * 2, -1, 1);
     pointer.targetY = clamp(((e.clientY - rect.top) / rect.height - 0.5) * 2, -1, 1);
+    if (rafId === null) ensureRunning();
   });
   stage.addEventListener('pointerleave', () => {
     pointer.targetX = 0;
@@ -1214,7 +1300,7 @@ applyLang(initial, false);
       renderFrame();
     } else {
       seedInitialSwarm();
-      startLoop();
+      ensureRunning();
     }
   }
   if (typeof motionQuery.addEventListener === 'function') {
@@ -1224,25 +1310,50 @@ applyLang(initial, false);
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (reduced) return;
     if (document.hidden) stopLoop();
-    else startLoop();
+    else ensureRunning();
+  });
+  window.addEventListener('pageshow', ensureRunning);
+  window.addEventListener('focus', ensureRunning);
+  window.addEventListener('hashchange', ensureRunning);
+
+  canvas.addEventListener('contextlost', e => {
+    e.preventDefault();
+    stopLoop();
+  });
+  canvas.addEventListener('contextrestored', () => {
+    resizeCanvas();
+    ensureRunning();
   });
 
   if (typeof IntersectionObserver === 'function') {
-    new IntersectionObserver(([entry]) => {
-      inView = entry.isIntersecting;
-      if (inView) startLoop();
-      else stopLoop();
+    new IntersectionObserver(entries => {
+      if (!entries || !entries.length) return;
+      const entry = entries[entries.length - 1];
+      inView = Boolean(entry.isIntersecting) || isStageVisible();
+      if (inView) {
+        if (!reduced && !document.hidden) {
+          if (width <= 0 || height <= 0 || canvas.width === 0 || canvas.height === 0) resizeCanvas();
+          startLoop();
+        }
+      } else {
+        stopLoop();
+      }
     }).observe(stage);
   }
   if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(resizeCanvas).observe(stage);
+    new ResizeObserver(() => {
+      resizeCanvas();
+      ensureRunning();
+    }).observe(stage);
   }
-  window.addEventListener('resize', resizeCanvas);
+  window.addEventListener('resize', () => {
+    resizeCanvas();
+    ensureRunning();
+  });
 
   if (reduced) configureStaticSwarm(0);
   else seedInitialSwarm();
   resizeCanvas();
-  startLoop();
+  ensureRunning();
 })();
