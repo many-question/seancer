@@ -477,10 +477,10 @@ function placement(content,{explain:p,retry={}}) {
     const results={accepted:tr('accepted'),rejected:tr('rejected'),queued_withdrawn:tr('withdrawn')}
     const list=box('card list')
     for(const c of p.candidates){
-      const unit=c.price_unit||p.price_unit
-      const rate=unit?c.compute_per_min+' '+unit+'/min':tr('noQuote')
-      const result=c.excluded?tr('excluded')+' · '+c.excluded:results[c.tried]||(c.tried?stateLabel(c.tried):tr('untried'))
-      list.append(box('pad',box('line wrap',el('b','',c.server),badge(c.start_now?tr('startNow'):tr('queueRequired')),hint(rate)),
+      const status=c.excluded?el('small','badge subtle',tr('excluded')):badge(c.start_now?tr('startNow'):tr('queueRequired'))
+      const rate=c.price_unit?c.compute_per_min+' '+c.price_unit+'/min':tr('noQuote')
+      const result=c.excluded||results[c.tried]||(c.tried?stateLabel(c.tried):tr('untried'))
+      list.append(box('pad',box('line wrap',el('b','',c.server),status,hint(rate)),
         hint([result,c.detail].filter(Boolean).join(' · '))))
     }
     content.append(section(title(tr('candidates')),list))

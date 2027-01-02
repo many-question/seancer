@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
-import {en,zh,t,resolveLang,setLang,currentLang,relativeDate,errorText} from '../../ui/i18n.js'
+import {runInNewContext} from 'node:vm'
+import {en,zh,t,resolveLang,setLang,currentLang,relativeDate,errorText,stored} from '../../ui/i18n.js'
 import {PLAIN_ANALOG_BADGES,plainAnalogBadgeSpec} from '../../ui/badges.js'
 
 test('shared UI dictionaries cover both languages with matching variables',async()=>{
@@ -36,6 +37,36 @@ test('language resolution, local dates, error codes and interpolation',()=>{
     assert.ok(errorText('update_http',404).includes('404'))
     assert.equal(errorText('tls_server_untrusted',0,'fallback'),t('error.tls_server_untrusted'))
     assert.ok(t('confirmInstance',{name:'$&{name}'}).includes('$&{name}'))
+  }
+})
+
+test('placement distinguishes excluded nodes from queued and free quotes in both languages',async()=>{
+  // Exercise the shared renderer without starting the shell or its refresh loop.
+  const src=await readFile(new URL('../../ui/app.js',import.meta.url),'utf8')
+  const element=()=>({children:[],append(...items){this.children.push(...items)}})
+  const document={createElement:element,querySelector:()=>({classList:{toggle(){}}})}
+  const code=src.slice(src.indexOf('const root ='),src.indexOf('Object.assign(prefs,await'))
+  const placement=runInNewContext(code+'\nplacement',{document,shell:{},stored,tr:t})
+  const explain={server:'aa',price_unit:'cpu-min',resources:{cpu:1,memory_mb:128,max_runtime_s:60},candidates:[
+    {server:'aa',start_now:true,price_unit:'cpu-min',compute_per_min:2,tried:'accepted'},
+    {server:'bb',start_now:false,price_unit:'cpu-min',compute_per_min:0},
+    {server:'cc',start_now:false,price_unit:'',compute_per_min:0,excluded:'policy',detail:'server restriction'}
+  ]}
+  for(const lang of ['en','zh']){
+    setLang(lang)
+    const content=element()
+    placement(content,{explain})
+    const candidates=content.children.find(section=>section.children.at(-1)?.className==='card list')
+    const rows=candidates.children.at(-1).children.map(row=>{
+      const [line,detail]=row.children
+      const [name,status,rate]=line.children
+      return [name.children[0],status.className,status.children[0],rate.children[0],detail.children[0]]
+    })
+    assert.deepEqual(rows,[
+      ['aa','badge',t('startNow'),'2 cpu-min/min',t('accepted')],
+      ['bb','badge',t('queueRequired'),'0 cpu-min/min',t('untried')],
+      ['cc','badge subtle',t('excluded'),t('noQuote'),'policy · server restriction']
+    ])
   }
 })
 
