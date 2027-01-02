@@ -709,6 +709,8 @@ Drain takes effect immediately and survives restarts via `server_meta` keys `dra
 
 ### Restarting with active jobs
 
+The [service template](../deploy/seancerd.service) sets `LimitCORE=0` in `[Service]` so the daemon and newly launched tools inherit a zero core file limit. Check retention separately if the kernel pipes dumps to a host collector. This setting does not affect the [Spectre waveform checks](../adapters/sim.spectre/README.md).
+
 Install `KillMode=process` with `Delegate=yes` and run `systemctl daemon-reload` before a rolling upgrade. This stops only the daemon. Task shims stay in their own sessions and, with cgroup isolation, in sibling task groups. An intentional service stop also leaves tasks running. Use drain and wait for zero active tasks when a full stop is required.
 
 For live restarts with `cgroup_bwrap`, choose one layout in the service template.

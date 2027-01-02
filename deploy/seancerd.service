@@ -8,6 +8,7 @@ Group=seancer
 StateDirectory=seancer
 StateDirectoryMode=0700
 UMask=0077
+LimitCORE=0
 # On EL9 and similar systems, use a system unit with Delegate=yes in production
 # for cpu, memory and pids. systemd-run --user may omit cpu by default.
 Delegate=yes

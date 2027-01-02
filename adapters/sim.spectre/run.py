@@ -362,12 +362,90 @@ def collect_checkpoint(outputs):
     resumed.rename(RAW)
 
 
+# Tokenize quoted strings as units, including escaped quotes and embedded newlines.
+# The alternatives inside a string are disjoint, even for a malformed index.
+PSF_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[^\s"()]+|[()"]', re.S)
+
+
+def analysis_files(text):
+    text = text.strip()
+    require(text.partition("\n")[0].strip() == "HEADER" and text.rpartition("\n")[2].strip() == "END",
+            "incomplete PSF logFile")
+    value = re.search(r"(?m)^[ \t]*VALUE[ \t]*$", text)
+    require(value, "missing PSF VALUE")
+    tokens = (m.group() for m in PSF_TOKEN.finditer(text, value.end()))
+    previous = ""
+    depth = 0
+    for token in tokens:
+        require(token != '"', "unterminated PSF string")
+        if token == '"analysisInst"' and depth == 0:
+            require(previous.startswith('"') and next(tokens, "") == "(", "invalid analysisInst")
+            kind, data = next(tokens, ""), next(tokens, "")
+            require(all(len(v) >= 2 and v.startswith('"') for v in (kind, data)), "invalid analysis fields")
+            if data != '""':
+                yield data[1:-1]
+            depth = 1
+        elif token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            require(depth >= 0, "unexpected PSF delimiter")
+        previous = token
+    require(depth == 0, "incomplete PSF record")
+
+
+def ascii_complete(path, size):
+    # Keep both line boundaries in the sample: a partial last line ending in
+    # "END" at the seek boundary must not pass as a standalone terminator.
+    with path.open("rb") as f:
+        head = f.read(1024).lstrip()
+        f.seek(max(0, size - 4096))
+        tail = f.read(4096).rstrip()
+    return (b"\n" in head and head.partition(b"\n")[0].strip() == b"HEADER"
+            and b"\n" in tail and tail.rpartition(b"\n")[2].strip() == b"END")
+
+
+def verify_waveforms(fmt):
+    if fmt not in ("psfascii", "psfxl", "psfbin"):
+        return False
+    try:
+        if not stat.S_ISDIR(RAW.lstat().st_mode):
+            return False
+        index = RAW / "logFile"
+        info = index.lstat()
+        limit = 4 * 1024 * 1024
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            return False
+        with index.open("rb") as f:
+            content = f.read(limit + 1)
+        if len(content) != info.st_size:
+            return False
+        found = False
+        for name in analysis_files(content.decode("utf-8").replace("\r\n", "\n")):
+            if re.search(r"[\x00-\x1f\x7f-\x9f]", name):
+                return False
+            path = RAW
+            for part in relative(name).parts:
+                path /= part
+                info = path.lstat()
+                if stat.S_ISLNK(info.st_mode):
+                    return False
+            if path == RAW or path == index or path.suffix == ".ckpt":
+                return False
+            if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                return False
+            if fmt == "psfascii" and not ascii_complete(path, info.st_size):
+                return False
+            found = True
+        return found
+    except (ValueError, OSError):
+        return False
+
+
 def archive_raw(save, candidate, outputs, keep_dir=False):
     archive = Path("raw.tar.gz")
     count = 0
     nonempty = False
-    if RAW.is_symlink() and not candidate:
-        raise ValueError("unexpected raw symlink")
     if not RAW.exists() and not RAW.is_symlink():
         return 0, False
     directory = not RAW.is_symlink() and RAW.is_dir()
@@ -451,18 +529,28 @@ def main():
         summary.update(exit_code=code, wall_time_s=round(time.monotonic() - started, 3))
         log.seek(0)
         clean_completion = diagnostics(log, summary)
-        candidate = code in (139, -signal.SIGSEGV) and clean_completion and summary["errors"] == 0
+        segfault = code in (139, -signal.SIGSEGV)
+        candidate = segfault and clean_completion and summary["errors"] == 0
         collect_checkpoint(outputs)
+        if RAW.is_symlink() and not segfault:
+            raise ValueError("unexpected raw symlink")
+        verified = candidate and verify_waveforms(args["format"])
         mode = args["raw_mode"]
-        summary["raw_files"], recover = archive_raw(mode != "none" and (code == 0 or candidate),
-                                                    candidate, outputs, keep_dir=mode == "dir")
+        summary["raw_files"], recover = archive_raw(mode != "none" and (code == 0 or verified),
+                                                    verified, outputs, keep_dir=mode == "dir")
         if recover:
-            summary.update(raw_exit_code=code, teardown_sigsegv=True)
-            log.write(("seancer: recovered completed waveform after Spectre teardown SIGSEGV "
+            summary.update(raw_exit_code=code, teardown_sigsegv=True, waveform_verified=True)
+            log.write(("seancer: recovered verified waveform after Spectre teardown SIGSEGV "
                        "(exit {})\n".format(code)).encode())
+        elif segfault:
+            reason = "waveform integrity check failed" if candidate else "no clean simulation completion"
+            log.write(("seancer: refused Spectre teardown SIGSEGV recovery "
+                       "(exit {}): {}\n".format(code, reason)).encode())
     with open("result.json", "x", encoding="utf-8") as f:
         json.dump({"verdict": "none", "summary": summary, "outputs": outputs}, f, allow_nan=False)
     if code and not recover:
+        if segfault and attached:
+            sys.exit(1)
         sys.exit("Spectre exited with status {}".format(code))
 
 

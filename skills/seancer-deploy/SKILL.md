@@ -139,4 +139,6 @@ seancer-ops --fleet ./fleet.toml ui                                 # Launch loo
 
 ### Live binary upgrades
 
+Keep `LimitCORE=0` in the service unit to avoid core files from repeated tool crashes.
+
 With `KillMode=process` and `Delegate=yes` installed, use atomic binary replacement and restart one shim-aware daemon at a time. Keep its host, service account, cgroup layout and storage intact. Running shims are adopted and offline receipts are settled at completion time. Retry connections during the short restart window and verify progress before continuing. Host reboots and lost shims without receipts still interrupt tasks. Drain before those maintenance operations.

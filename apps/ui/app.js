@@ -1,15 +1,18 @@
 import shell from './shell.js'
+import {active, taskView, changeFilter, taskOptions, taskPage, pageNumbers, shortCreated} from './tasks.js'
 import {t as tr, setLang, currentLang, stored, errorText, clock, dateOnly, dateTime, relativeDate} from './i18n.js'
 import {plainAnalogBadgeNodes} from './badges.js'
 
 const root = document.querySelector('#app')
-const prefs = {lang:'auto', live:true, poll:'10', scope:stored.focused, tail:'200', theme:stored.auto}
+const prefs = {lang:'auto', live:true, poll:'10', scope:stored.all, tail:'200', theme:stored.auto}
 const enc = encodeURIComponent
 const stateLabel = state => tr(state || 'stateUpdate')
 const authLabel = type => tr(({key_env:'environment',key_cmd:'command',key:'key',none:'noAuth'})[type] || 'noAuth')
 const stack = [dashboard]
-let home = 'dashboard', scope, filter = 'all', controller, timer, noticeTimer
+const nodeViews = new Map()
+let home = 'dashboard', dashboardTasks, filter = 'all', controller, timer, noticeTimer, countdownTimer
 let nodes = [], events = [], connected = false
+let nextRefreshAt = 0, lastRefreshAt = '', refreshing = false, triggerRefresh = null
 let updateInfo = null, updateDismissed = false, updateSlot = null
 root.classList.toggle('panel', shell.panel)
 let saving = Promise.resolve()
@@ -176,7 +179,6 @@ async function checkUpdate(force=false) {
     return null
   }
 }
-const active = t=>['running','queued'].includes(t.state)
 const campaign = t=>t.labels?.campaign
 const nodePath = name=>'servers/'+enc(name)
 const taskPath = h=>'tasks/'+h.split('/').map(enc).join('/')
@@ -206,7 +208,9 @@ function header(label,...actions) {
 }
 async function render() {
   controller?.abort()
-  clearTimeout(timer)
+  if(typeof clearTimeout==='function')clearTimeout(timer)
+  if(typeof clearInterval==='function')clearInterval(countdownTimer)
+  countdownTimer = null
   controller = new AbortController()
   const {signal} = controller
   root.replaceChildren(empty(tr('loading')))
@@ -229,14 +233,127 @@ function status(n,withBadge=false) {
   }
   return counts.filter(Boolean).join(' · ') || tr('online')
 }
-function tasks(rows) {
-  return box('card list',...rows.map(t=>button([dot(t.state),box('grow',box('inline',el('b','',t.kind),
-    t.mode==='service'?badge('svc'):null),hint([t.handle.split('/')[0],campaign(t)].filter(Boolean).join(' · '))),
-    hint(stateLabel(t.state))],()=>openTask(t.handle),'row')),rows.length?null:empty(tr('noTasks')))
+function taskRow(t) {
+  const time=el('time','',shortCreated(t.created_at))
+  time.dateTime=t.created_at
+  time.title=dateTime(t.created_at)
+  const name=box('inline',el('b','',t.kind),t.mode==='service'?badge('svc'):null,
+    t.verdict==='fail'?el('small','badge verdict-fail',tr('fail')):null)
+  const detail=el('span','muted',[t.handle.split('/')[0],campaign(t)].filter(Boolean).join(' · '),' · ',time)
+  return button([dot(t.state),box('grow',name,detail),hint(stateLabel(t.state))],()=>openTask(t.handle),'row')
+}
+
+function pageButtons({page,pages},goTo) {
+  const nav=el('nav','task-pages')
+  nav.setAttribute('aria-label',tr('taskPages'))
+  function link(label,n,text) {
+    const b=button(label,()=>goTo(n))
+    b.disabled=n<1||n>pages
+    b.title=text
+    b.setAttribute('aria-label',text)
+    if(n===page)b.setAttribute('aria-current','page')
+    return b
+  }
+  nav.append(link('‹',page-1,tr('prevPage')))
+  for(const n of pageNumbers(page,pages))nav.append(n==='…'?hint(n):link(String(n),n,tr('pageNumber',{n})))
+  nav.append(link('›',page+1,tr('nextPage')))
+  return nav
+}
+
+// A native picker may be open. Apply only the latest set of choices on blur.
+function updateChoices(control,label,values,selected) {
+  if(document.activeElement===control){
+    control.onblur=()=>{
+      control.onblur=null
+      // A choice made while open may have disappeared in the latest snapshot.
+      if(control.value&&!values.includes(control.value))values.push(control.value)
+      updateChoices(control,label,values,control.value)
+    }
+    return
+  }
+  const opts=control.options
+  if(opts.length!==values.length+1||values.some((v,i)=>opts[i+1].value!==v)){
+    control.replaceChildren(new Option(label,''),...values.map(v=>new Option(v,v)))
+  }
+  control.value=selected
+}
+
+function taskPanel(view,withServer=false) {
+  let rows=[]
+  const controls={}
+  function change(key,value) {
+    changeFilter(view,key,value)
+    if(key==='range')dates.hidden=value!=='custom'
+    draw()
+  }
+  function choice(key,label,options) {
+    const control=select(options,view[key],v=>change(key,key==='size'?Number(v):v))
+    control.setAttribute('aria-label',label)
+    controls[key]=control
+    return control
+  }
+  const search=controls.query=input(view.query,tr('taskSearch'))
+  search.type='search'
+  search.setAttribute('aria-label',search.placeholder)
+  search.oninput=()=>change('query',search.value)
+  const filters=box(withServer?'task-filters':'task-filters node-filters',search,
+    choice('range',tr('timeRange'),{all:tr('allTime'),'1h':tr('lastHour'),'6h':tr('lastHours',{n:6}),
+      '24h':tr('lastHours',{n:24}),'7d':tr('lastDays',{n:7}),'30d':tr('lastDays',{n:30}),custom:tr('customRange')}),
+    withServer?choice('server',tr('taskServer'),{}):null,choice('kind',tr('taskKind'),{}),
+    choice('state',tr('state'),{all:tr('allStates'),active:tr('activeTasks'),running:tr('running'),queued:tr('queued'),
+      succeeded:tr('succeeded'),failed:tr('failed'),canceled:tr('canceled'),verdict_fail:tr('verdictFail')}))
+  function bound(key,label) {
+    const control=controls[key]=input(view[key])
+    control.type='datetime-local'
+    control.oninput=()=>change(key,control.value)
+    return el('label','',hint(label),control)
+  }
+  const dates=box('task-dates',bound('from',tr('rangeFrom')),bound('to',tr('rangeTo')))
+  dates.hidden=view.range!=='custom'
+  const error=el('div','danger',tr('invalidRange'))
+  error.setAttribute('role','alert')
+  const count=hint('')
+  count.setAttribute('aria-live','polite')
+  const reset=button(tr('resetFilters'),()=>{
+    Object.assign(view,taskView(view.size))
+    for(const [key,control] of Object.entries(controls))control.value=view[key]
+    dates.hidden=true
+    draw()
+  })
+  const size=choice('size',tr('pageSize'),Object.fromEntries([20,50,100].map(n=>[n,tr('perPage',{n})])))
+  const list=box('card list'), topPager=box('line task-pager task-pager-top'), pager=box('line task-pager')
+  const element=el('section','task-panel',title(tr('tasks')),filters,dates,error,
+    box('line task-count',box('inline',count,reset),size),topPager,list,pager)
+
+  function draw() {
+    const result=taskPage(rows,view)
+    view.page=result.page
+    error.hidden=!result.invalid
+    reset.hidden=!result.filtered
+    count.textContent=tr(result.filtered?'matchedTasks':'totalTasks',{count:result.count,total:rows.length})
+    list.replaceChildren(...(result.count?result.items.map(taskRow):[empty(rows.length?tr('noMatchingTasks'):tr('noTasks'))]))
+    const rangeText=result.first+'–'+result.last+' / '+result.count
+    for(const [bar,scroll] of [[topPager,false],[pager,true]]){
+      bar.hidden=!result.count
+      bar.replaceChildren(hint(rangeText),pageButtons(result,n=>{
+        view.page=n
+        draw()
+        if(scroll&&element.getBoundingClientRect().top<0)element.scrollIntoView({block:'start'})
+      }))
+    }
+  }
+  function update(servers) {
+    rows=servers.flatMap(n=>n.tasks||[]).sort((a,b)=>Number(active(b))-Number(active(a))||b.created_at.localeCompare(a.created_at))
+    const options=taskOptions(servers,rows,view)
+    if(withServer)updateChoices(controls.server,tr('allServers'),options.servers,view.server)
+    updateChoices(controls.kind,tr('allKinds'),options.kinds,view.kind)
+    draw()
+  }
+  return {element,update}
 }
 function eventList(all=false) {
   const list = all?events.filter(e=>!e.gap && (filter==='all'||(filter==='state'?e.type==='task.state':e.type.startsWith('x.')))):
-    events.filter(e=>!e.gap).slice(0,4)
+    events.filter(e=>!e.gap).slice(0,20)
   return box('list card',...list.map(e=>button([box('grow',el('b','',e.type==='task.state'?tr('stateEvent',{state:stateLabel(e.data?.to)}):e.type),
     hint(e.server)),hint(clock(e.time))],
     ()=>e.task?openTask(e.server+'/'+e.task):notify(JSON.stringify(e.data)),'row')),list.length?null:empty(tr('noEvents')))
@@ -334,26 +451,10 @@ function brandMark() {
   add('path',{fill:'#FF9F1C',d:'M64 44L84 64L64 84L44 64Z'})
   return svg
 }
-function drawDashboard() {
-  const live = button([dot(prefs.live?(connected?'online':'queued'):'offline'),tr('liveToggle')],()=>{
-    prefs.live=!prefs.live;save();render()
-  },'inline')
-  live.title = prefs.live?(connected?tr('liveConnected'):tr('liveConnecting')):tr('liveOff')
-  root.replaceChildren(el('header','',el('h1','grow',brandMark(),'Seancer'),live,button(tr('settings'),()=>go(settings))))
-  updateSlot=box('')
-  root.append(updateSlot)
-  renderUpdateBanner()
-  if(!nodes.length) {
-    root.append(box('welcome',el('h2','',tr('noNodes')),hint(tr('enableHint')),
-      button(tr('addServer'),()=>go(signal=>settings(signal,true)),'primary')))
-    return
-  }
-  root.append(tabs(['dashboard','summary'],home,v=>{home=v;drawDashboard()}))
-  if(home==='summary')return summary()
-  const list = nodes.flatMap(n=>n.tasks).filter(t=>scope==='all'||active(t)||t.state==='failed'||t.verdict==='fail')
-    .sort((a,b)=>Number(active(b))-Number(active(a))||b.created_at.localeCompare(a.created_at))
+function drawFleet(heading,fleet) {
   const {clusters,standalone}=groupNodes(nodes)
-  const fleet=box('clusters',...clusters.map(clusterCard))
+  heading.textContent=clusters.length&&!standalone.length?tr('clusters'):tr('nodes')
+  fleet.replaceChildren(...clusters.map(clusterCard))
   if(standalone.length)fleet.append(box('nodes',...standalone.map(n=>{
     const b=n.usage?.budget, cap=capSummary(n)
     return button([
@@ -362,26 +463,96 @@ function drawDashboard() {
       b?hint(tr('balance')+' '+credit(b.balance)+' / '+credit(b.cap)+' '+b.unit):null
     ],()=>go(signal=>node(signal,n.name)),'card node')
   })))
-  root.append(section(title(clusters.length&&!standalone.length?tr('clusters'):tr('nodes')),fleet),
-    box('columns',section(title(tr('tasks'),tabs(['focused','all'],scope,v=>{scope=v;drawDashboard()})),tasks(list)),
-      section(title(tr('keyEvents'),button(tr('viewAll'),()=>go(allEvents))),eventList())))
 }
-async function observe(signal,draw) {
+function dashboard(signal) {
+  let refresh, syncCountdown = ()=>{}
+  function draw() {
+    if(refresh)return refresh()
+    const indicator=dot('')
+    const live=button([indicator,tr('liveToggle')],()=>{prefs.live=!prefs.live;save();render()},'inline')
+    const refreshBtn=button('',()=>triggerRefresh?.(),'refresh-btn')
+    syncCountdown=()=>{
+      if(refreshing){
+        refreshBtn.textContent=tr('refreshing')
+      }else if(Number(prefs.poll)>0&&nextRefreshAt>0){
+        const left=Math.max(0,Math.ceil((nextRefreshAt-Date.now())/1000))
+        refreshBtn.textContent=tr('refreshIn',{n:left})
+      }else{
+        refreshBtn.textContent=tr('refreshManual')
+      }
+      refreshBtn.title=lastRefreshAt?tr('refreshUpdated',{time:clock(lastRefreshAt)}):tr('refreshHint')
+    }
+    function connection() {
+      indicator.className='dot '+(prefs.live?(connected?'online':'queued'):'offline')
+      live.title=prefs.live?(connected?tr('liveConnected'):tr('liveConnecting')):tr('liveOff')
+      syncCountdown()
+    }
+    connection()
+    root.replaceChildren(el('header','',el('h1','grow',brandMark(),'Seancer'),live,refreshBtn,button(tr('settings'),()=>go(settings))))
+    updateSlot=box('')
+    root.append(updateSlot)
+    renderUpdateBanner()
+    if(!nodes.length){
+      root.append(box('welcome',el('h2','',tr('noNodes')),hint(tr('enableHint')),
+        button(tr('addServer'),()=>go(signal=>settings(signal,true)),'primary')))
+      return
+    }
+    root.append(tabs(['dashboard','summary'],home,v=>{home=v;refresh=null;draw()}))
+    if(home==='summary')return summary()
+    const heading=el('h2',''), fleet=box('clusters'), panel=taskPanel(dashboardTasks,true), recent=box('')
+    root.append(section(box('line',heading),fleet),box('columns',panel.element,
+      section(title(tr('keyEvents'),button(tr('viewAll'),()=>go(allEvents))),recent)))
+    let shown
+    refresh=()=>{
+      connection()
+      if(shown!==nodes){
+        drawFleet(heading,fleet)
+        panel.update(nodes)
+        shown=nodes
+      }
+      recent.replaceChildren(eventList())
+    }
+    refresh()
+  }
+  return observe(signal,draw,()=>syncCountdown())
+}
+async function observe(signal,draw,onTick) {
   connected=false
+  nextRefreshAt=0
+  refreshing=false
   let pending=false
+  const stopCountdown=()=>{
+    if(typeof clearInterval==='function')clearInterval(countdownTimer)
+    countdownTimer=null
+  }
+  stopCountdown()
+  if(typeof setInterval==='function'&&onTick){
+    countdownTimer=setInterval(()=>{if(!signal.aborted)onTick()},1000)
+    signal.addEventListener('abort',stopCountdown,{once:true})
+  }
   async function update() {
     if(pending||signal.aborted)return
     pending=true
+    refreshing=true
+    onTick?.()
     try {
       const data = await shell.api('overview',{signal})
       if(signal.aborted)return
       nodes=data.servers
+      lastRefreshAt=new Date().toISOString()
       remember(nodes.flatMap(n=>n.events||[]))
       draw()
-    } finally { pending=false }
+    } finally {
+      refreshing=false
+      pending=false
+      onTick?.()
+    }
   }
   await update()
-  if(!nodes.length||signal.aborted)return
+  if(!nodes.length||signal.aborted){
+    stopCountdown()
+    return
+  }
   async function follow() {
     try {
       await shell.stream('events?follow=1',signal,e=>{
@@ -396,16 +567,31 @@ async function observe(signal,draw) {
   }
   if(prefs.live)follow()
   async function poll() {
-    if(signal.aborted||!Number(prefs.poll))return
+    if(signal.aborted||!Number(prefs.poll)){
+      nextRefreshAt=0
+      onTick?.()
+      return
+    }
+    const ms=Number(prefs.poll)*1000
+    nextRefreshAt=Date.now()+ms
+    onTick?.()
     timer=setTimeout(async()=>{
+      nextRefreshAt=0
       try { await update() } catch(e){report(e)}
       if(prefs.live&&!connected&&!signal.aborted)follow()
       poll()
-    },Number(prefs.poll)*1000)
+    },ms)
+  }
+  triggerRefresh=async()=>{
+    if(signal.aborted)return
+    if(typeof clearTimeout==='function')clearTimeout(timer)
+    nextRefreshAt=0
+    try { await update() } catch(e){report(e)}
+    if(prefs.live&&!connected&&!signal.aborted)follow()
+    poll()
   }
   poll()
 }
-function dashboard(signal){return observe(signal,drawDashboard)}
 function allEvents(signal) {
   function draw() {
     root.replaceChildren(header(tr('allEvents')),title(tr('events'),tabs(['all','x.*','state'],filter,v=>{filter=v;draw()})))
@@ -466,8 +652,13 @@ async function node(signal,name) {
     }
     root.append(section(title(tr('storage')),bars))
   }
-  if(n.status==='online')root.append(section(title(tr('toolsKinds')),facts({[tr('tools')]:n.info.resources?.map(t=>t.name+' '+t.version).join(' · ')||'—',
-    [tr('kinds')]:n.kinds?.map(t=>t.kind).join(' · ')||'—'})),section(title(tr('tasks')),tasks(n.tasks)))
+  if(n.status==='online'){
+    if(!nodeViews.has(name))nodeViews.set(name,taskView())
+    const panel=taskPanel(nodeViews.get(name))
+    panel.update([n])
+    root.append(section(title(tr('toolsKinds')),facts({[tr('tools')]:n.info.resources?.map(t=>t.name+' '+t.version).join(' · ')||'—',
+      [tr('kinds')]:n.kinds?.map(t=>t.kind).join(' · ')||'—'})),panel.element)
+  }
 }
 function placement(content,{explain:p,retry={}}) {
   content.append(hint(tr('routingHint')))
@@ -702,11 +893,10 @@ async function settings(signal,add=false) {
   for(const [key,label,values] of [
     ['lang',tr('language'),{auto:tr('auto'),en:tr('english'),zh:tr('chinese')}],
     ['live',tr('live'),{true:tr('on'),false:tr('off')}],['poll',tr('poll'),{5:'5s',10:'10s',30:'30s',0:tr('manual')}],
-    ['scope',tr('scope'),{[stored.focused]:tr('focused'),[stored.all]:tr('all')}],['tail',tr('lines'),{200:'200',500:'500'}],
+    ['tail',tr('lines'),{200:'200',500:'500'}],
     ['theme',tr('theme'),{[stored.auto]:tr('auto'),[stored.light]:tr('light'),[stored.dark]:tr('dark')}]]){
     personal.append(field(label,select(values,String(prefs[key]),v=>{
       prefs[key]=key==='live'?v==='true':v
-      if(key==='scope')scope=v===stored.all?'all':'focused'
       save()
       if(key==='lang'){
         setLang(v)
@@ -744,7 +934,7 @@ async function settings(signal,add=false) {
 }
 Object.assign(prefs,await shell.api('preferences').catch(()=>({})))
 setLang(prefs.lang)
-scope=prefs.scope===stored.all?'all':'focused'
+dashboardTasks=taskView()
 document.documentElement.dataset.theme=prefs.theme
 render()
 checkUpdate(false)

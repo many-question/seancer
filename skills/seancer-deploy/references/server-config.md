@@ -108,6 +108,7 @@ Group=seancer
 StateDirectory=seancer
 StateDirectoryMode=0700
 UMask=0077
+LimitCORE=0
 Delegate=yes
 # For cgroup_bwrap choose ONE layout before starting jobs.
 # systemd >= 254 with empty backend.cgroup_root:
@@ -127,6 +128,7 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
+- Keep `LimitCORE=0` in `[Service]` to suppress ordinary core files from the daemon and its tools. If the kernel pipes dumps to a collector, check its retention settings separately.
 - **`Delegate=yes` Is Essential**: during `cgroup_bwrap` startup, `seancerd` runs a real probe (`VerifySandbox`) that verifies writes to read-only mounts return `EROFS`, creates a temporary child cgroup under the delegated subtree, writes `memory.max`, `memory.swap.max`, `cpu.max`, and `pids.max`, and migrates a probe child process. Missing controller delegation causes startup to fail immediately.
 - The repository template `deploy/seancerd.service` omits `EnvironmentFile` by default; when using `[[relays]]` or `[gateway]` with environment-variable keys, add `EnvironmentFile=-/etc/seancer/seancerd.env` and store shared keys in `/etc/seancer/seancerd.env` (`chmod 0640`, owner `root:seancer`, e.g., `SEANCER_GW_KEY_WORKER_A=...`) so both the `seancer` daemon and `sudo -u seancer ... admin` can read it.
 

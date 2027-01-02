@@ -128,7 +128,7 @@ Example payload submitted via MCP `seancer_run`:
 ## 5. Log Streaming, Structured `summary`, and Waveform Retrieval
 
 - **Live Logs & Result Summary**: stream `sim.spectre.log` during execution with `seancer logs <handle> --follow`. On success, `verdict` is always `"none"`, and `summary` echoes the configuration along with key diagnostics:
-  - `spectre_version` (e.g., `"26.1..."` or `null`), `exit_code` (`0`, or original `139`/`-11` when recovered after a zero-error teardown SIGSEGV, accompanied by `raw_exit_code` and `teardown_sigsegv: true`), `wall_time_s` (measured elapsed seconds);
+  - `spectre_version` (e.g., `"26.1..."` or `null`), `exit_code` (`0`, or original `139`/`-11` when recovered after a zero-error teardown SIGSEGV with verified PSF structure, accompanied by `raw_exit_code`, `teardown_sigsegv: true`, and `waveform_verified: true`), `wall_time_s` (measured elapsed seconds);
   - `errors`, `warnings` (error and warning counts parsed from the log), `analyses` (list of executed analysis names, e.g., `["dcOp", "tran1"]`), `raw_files` (number of archived waveform files).
 - **Download and Extract Waveforms (`raw_archive`)**:
   - `--fetch auto` only downloads outputs up to `client.auto_fetch` (default `1MiB`); for larger waveform archives, pass `--fetch all` or `--fetch raw_archive` explicitly:

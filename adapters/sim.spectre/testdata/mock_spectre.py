@@ -70,9 +70,64 @@ elif "nutascii" in args:
     raw.write_text("wave")
 else:
     raw.mkdir()
-    (raw / "tran.tran").write_text("wave")
+    wave = b"HEADER\nVALUE\n0.0 1.0\nEND\n" if "psfascii" in args else b"\x00\xffwave"
+    (raw / "tran.tran").write_bytes(wave)
     (raw / "nested").mkdir()
-    (raw / "nested/index").write_text("info")
+    second = raw / "nested/dc sweep.dc"
+    if "link-data" in source:
+        second.symlink_to("../tran.tran")
+    elif "empty-data" in source:
+        second.touch()
+    elif "missing-data" not in source:
+        second.write_bytes(wave)
+        if "truncated-data" in source:
+            second.write_bytes(wave[:-2])
+        if "bad-header" in source:
+            second.write_bytes(b"NOT HEADER\nEND\n")
+        if "partial-line" in source:
+            second.write_bytes(b"HEADER\nVALUE\nnotEND" + b" " * 4093)
+        if "large-data" in source:
+            with second.open("r+b") as f:
+                f.seek(5 * 1024**3)
+                f.write(b"\nEND\n")
+        if "link-parent" in source:
+            second.parent.rename(raw / "real")
+            second.parent.symlink_to("real")
+    name = "nested/dc sweep.dc"
+    if "traversal" in source:
+        name = "nested/../tran.tran"
+    elif "absolute" in source:
+        name = str(second.resolve())
+    elif "backslash" in source:
+        name = "nested\\dc"
+    elif "control" in source:
+        name = "nested/dc\tsweep.dc"
+    records = (
+        '"tran" "analysisInst" (\n "tran" "tran.tran" "" 1 )\n'
+        '"empty" "analysisInst" ( "info" "" "" )\n'
+        '"dc \\"sweep\\""\n "analysisInst" ( "dc"\n "{}" "a\nnote" )\n'.format(name))
+    if "no-records" in source:
+        records = '"info" "other" ( "tran" "tran.tran" )\n'
+    elif "empty-records" in source:
+        records = '"info" "analysisInst" ( "info" "" )\n'
+    elif "broken-record" in source:
+        records += '"bad" "analysisInst" ( "dc" "' + "x" * 100000
+    index = ('\nHEADER\n"PSFversion" "1.00"\nTYPE\n'
+             '"analysisInst" STRUCT(\n"analysisType" STRING *\n"dataFile" STRING *\n)\n'
+             'VALUE\n' + records + 'END\n\n')
+    if "bad-log-header" in source:
+        index = "truncated" + index
+    elif "truncated-log" in source:
+        index = index[:-3]
+    elif "no-value" in source:
+        index = index.replace("VALUE", "TRACE")
+    elif "oversize-log" in source:
+        index += " " * (4 * 1024**2)
+    if "link-log" in source:
+        (raw / "index").write_text(index)
+        (raw / "logFile").symlink_to("index")
+    elif "missing-log" not in source:
+        (raw / "logFile").write_text(index)
 if "+checkpoint" in args:
     assert "-savestate" in args
     (raw / "latest.ckpt").write_bytes(b"latest")

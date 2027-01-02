@@ -160,11 +160,12 @@ class AdapterTest(unittest.TestCase):
             "parameters width=1.5u", "seancer_temp options temp=-40", 'include "./_input/netlist.scs"'])
         s = result["summary"]
         self.assertNotIn(str(root), json.dumps(s))
-        self.assertEqual((s["errors"], s["warnings"], s["analyses"], s["raw_files"]), (0, 2, ["tran"], 2))
+        self.assertEqual((s["errors"], s["warnings"], s["analyses"], s["raw_files"]), (0, 2, ["tran"], 3))
         self.assertEqual((s["corner"], s["variant"], s["spectre_version"]), ("tt", None, "26.1.0.427"))
         with tarfile.open(str(self.work / result["outputs"]["raw_archive"])) as tar:
-            self.assertEqual(tar.extractfile("raw/tran.tran").read(), b"wave")
-            self.assertEqual(tar.extractfile("raw/nested/index").read(), b"info")
+            self.assertIn(b"analysisInst", tar.extractfile("raw/logFile").read())
+            for name in ("raw/tran.tran", "raw/nested/dc sweep.dc"):
+                self.assertEqual(tar.extractfile(name).read(), b"HEADER\nVALUE\n0.0 1.0\nEND\n")
 
     def test_variants(self):
         s = self.simulate(dict(pdk="example180", engine="spectrex", threads=2))["summary"]
@@ -236,35 +237,86 @@ class AdapterTest(unittest.TestCase):
         self.config.write_text(json.dumps(self.catalog))
         self.reject({"pdk": "example28"}, "absolute directory")
 
+    def test_normal_exit_does_not_verify(self):
+        for fmt in ("psfascii", "psfxl"):
+            for marker in ("", "missing-log"):
+                self.src.write_text("// " + marker)
+                data = self.simulate(dict(format=fmt))
+                self.assertEqual(data["summary"]["exit_code"], 0)
+                self.assertIn("raw_archive", data["outputs"])
+                for field in ("waveform_verified", "teardown_sigsegv", "raw_exit_code"):
+                    self.assertNotIn(field, data["summary"])
+
     def test_teardown(self):
         for marker, code in (("exit=139", 139), ("sigsegv", -11)):
             self.src.write_text("// " + marker)
-            for save in (True, False):
-                data = self.simulate(dict(save_raw=save, format="nutascii" if code < 0 else "psfxl"))
-                summary = data["summary"]
-                self.assertEqual((summary["exit_code"], summary["raw_exit_code"]), (code, code))
-                self.assertTrue(summary["teardown_sigsegv"])
-                self.assertEqual(data["verdict"], "none")
-                self.assertIn("teardown SIGSEGV", (self.work / "sim.spectre.log").read_text())
-                self.assertFalse((self.work / "raw").exists())
-                self.assertEqual("raw_archive" in data["outputs"], save)
-                if save:
-                    with tarfile.open(str(self.work / "raw.tar.gz")) as tar:
-                        self.assertEqual(tar.extractfile("raw" if code < 0 else "raw/tran.tran").read(), b"wave")
+            for mode in ("archive", "dir", "none"):
+                with self.subTest(code=code, mode=mode):
+                    data = self.simulate(dict(raw_mode=mode, format="psfascii"))
+                    summary = data["summary"]
+                    self.assertEqual((summary["exit_code"], summary["raw_exit_code"]), (code, code))
+                    self.assertTrue(summary["teardown_sigsegv"])
+                    self.assertTrue(summary["waveform_verified"])
+                    self.assertEqual(data["verdict"], "none")
+                    self.assertTrue((self.work / "sim.spectre.log").read_text().endswith(
+                        "seancer: recovered verified waveform after Spectre teardown SIGSEGV (exit {})\n".format(code)))
+                    self.assertEqual((self.work / "raw").is_dir(), mode == "dir")
+                    self.assertEqual("raw_dir" in data["outputs"], mode == "dir")
+                    self.assertEqual("raw_archive" in data["outputs"], mode == "archive")
+                    if mode == "archive":
+                        with tarfile.open(str(self.work / "raw.tar.gz")) as tar:
+                            self.assertTrue(tar.extractfile("raw/tran.tran").read().endswith(b"END\n"))
+
+    def test_binary_psf_and_large_ascii(self):
+        self.src.write_text("// exit=139")
+        for fmt in ("psfxl", "psfbin"):
+            data = self.simulate(dict(format=fmt))
+            self.assertTrue(data["summary"]["waveform_verified"])
+            with tarfile.open(str(self.work / "raw.tar.gz")) as tar:
+                self.assertEqual(tar.extractfile("raw/nested/dc sweep.dc").read(), b"\x00\xffwave")
+        self.src.write_text("// exit=139 large-data")
+        data = self.simulate(dict(format="psfascii", raw_mode="dir"))
+        self.assertTrue(data["summary"]["waveform_verified"])
+        self.assertGreater((self.work / "raw/nested/dc sweep.dc").stat().st_size, 5 * 1024**3)
+
+    def failed_simulation(self, marker, **args):
+        self.src.write_text("// " + marker)
+        proc = self.launch(args)
+        proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0)
+        data = json.loads((self.work / "result.json").read_text())
+        for field in ("teardown_sigsegv", "raw_exit_code", "waveform_verified"):
+            self.assertNotIn(field, data["summary"])
+        self.assertEqual(data["outputs"], {"log": "sim.spectre.log"})
+        self.assertFalse((self.work / "raw.tar.gz").exists())
+        self.assertFalse(os.path.lexists(self.work / "raw"))
+        return (self.work / "sim.spectre.log").read_text()
 
     def test_reject_incomplete(self):
-        cases = ["exit=139 " + x for x in ("no-completion", "one-error", "counts-only", "late-error", "late-fatal",
-                 "late-count", "empty-raw", "zero-raw", "missing-raw", "link-raw", "nested-link")]
-        for case in cases + ["exit=137", "exit=143", "exit=134", "exit=7"]:
-            with self.subTest(case=case):
-                self.src.write_text("// " + case)
-                proc = self.launch({})
-                proc.communicate(timeout=10)
-                self.assertNotEqual(proc.returncode, 0)
-                data = json.loads((self.work / "result.json").read_text())
-                self.assertNotIn("teardown_sigsegv", data["summary"])
-                self.assertFalse((self.work / "raw.tar.gz").exists())
-                self.assertFalse((self.work / "raw").exists())
+        for marker in ("no-completion", "one-error", "counts-only", "late-error", "late-fatal", "late-count"):
+            with self.subTest(marker=marker):
+                log = self.failed_simulation("exit=139 " + marker)
+                self.assertIn("refused Spectre teardown SIGSEGV recovery", log)
+                self.assertIn("no clean simulation completion", log)
+        for code in (1, 137, 143, 134, 7):
+            self.assertNotIn("teardown SIGSEGV", self.failed_simulation("exit=" + str(code)))
+
+    def test_invalid_psf(self):
+        for marker in ("empty-raw", "zero-raw", "missing-raw", "link-raw", "nested-link", "missing-log",
+                       "truncated-log", "link-log", "oversize-log", "no-value", "no-records", "empty-records",
+                       "broken-record", "bad-log-header", "bad-header", "truncated-data", "partial-line",
+                       "missing-data", "empty-data",
+                       "traversal", "absolute", "backslash", "control", "link-data", "link-parent"):
+            with self.subTest(marker=marker):
+                log = self.failed_simulation("exit=139 " + marker, format="psfascii")
+                self.assertIn("waveform integrity check failed", log)
+        for mode in ("none", "dir"):
+            log = self.failed_simulation("sigsegv truncated-data", format="psfascii", raw_mode=mode)
+            self.assertIn("waveform integrity check failed", log)
+        for fmt in ("nutascii", "nutbin", "sst2"):
+            self.assertIn("waveform integrity check failed", self.failed_simulation("exit=139", format=fmt))
+        for marker in ("missing-data", "empty-data"):
+            self.assertIn("waveform integrity check failed", self.failed_simulation("exit=139 " + marker))
 
     def test_live_and_failure(self):
         self.src.write_text("// wait-for-test")
@@ -331,7 +383,7 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual((self.work / "raw").exists(), mode == "dir")
             self.assertEqual("raw_archive" in r["outputs"], mode == "archive")
             if mode == "dir":
-                self.assertEqual(r["summary"]["raw_files"], 3)
+                self.assertEqual(r["summary"]["raw_files"], 4)
                 self.assertTrue((self.work / r["outputs"]["raw_dir"] / "tran.tran").is_file())
         self.src.write_text("// exit=139")
         self.assertEqual(self.simulate(dict(raw_mode="dir"))["outputs"]["raw_dir"], "raw")

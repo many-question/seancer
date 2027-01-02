@@ -174,7 +174,7 @@ func TestFetch(t *testing.T) {
 		}
 		result = run(0, "result", handle, "--fetch", tc.fetch, "-o", tc.fetch)
 		summary := result["summary"].(map[string]any)
-		if summary["errors"] != float64(0) || summary["warnings"] != float64(2) || summary["raw_files"] != float64(2) {
+		if summary["errors"] != float64(0) || summary["warnings"] != float64(2) || summary["raw_files"] != float64(3) {
 			t.Fatal(summary)
 		}
 		for _, file := range []string{"raw.tar.gz", "sim.spectre.log"} {
@@ -193,9 +193,24 @@ func TestFetch(t *testing.T) {
 	task := run(0, "run", "sim.spectre", "--mode", "call", "--in", "netlist=recover.scs", "--set", "resources.max_runtime_s=60")
 	result := run(0, "result", task["handle"].(string), "--fetch", "all", "-o", "recover")
 	summary := result["summary"].(map[string]any)
-	if result["state"] != "succeeded" || summary["teardown_sigsegv"] != true || summary["raw_exit_code"] != float64(139) {
+	if result["state"] != "succeeded" || summary["teardown_sigsegv"] != true || summary["waveform_verified"] != true || summary["raw_exit_code"] != float64(139) {
 		t.Fatal(result)
 	}
+	log := run(0, "logs", task["handle"].(string))
+	if !strings.Contains(log["log"].(string), "recovered verified waveform") {
+		t.Fatal(log)
+	}
+	must(t, os.WriteFile("truncated.scs", []byte("// exit=139 truncated-data\n"), 0600))
+	failed := run(1, "run", "sim.spectre", "--mode", "call", "--in", "netlist=truncated.scs",
+		"--set", "resources.max_runtime_s=60", "--set", "format=psfascii")
+	if failed["state"] != "failed" {
+		t.Fatal(failed)
+	}
+	log = run(0, "logs", failed["handle"].(string))
+	if !strings.Contains(log["log"].(string), "waveform integrity check failed") {
+		t.Fatal(log)
+	}
+
 	file, err := os.Open("recover/raw.tar.gz")
 	must(t, err)
 	defer file.Close()
@@ -209,7 +224,7 @@ func TestFetch(t *testing.T) {
 		if h.Name == "raw/tran.tran" {
 			b, e := io.ReadAll(tr)
 			must(t, e)
-			if string(b) != "wave" {
+			if string(b) != "\x00\xffwave" {
 				t.Fatal(string(b))
 			}
 			break

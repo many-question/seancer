@@ -13,7 +13,7 @@ test('shared UI dictionaries cover both languages with matching variables',async
     assert.doesNotMatch(text,/\p{Script=Han}/u,key)
     assert.deepEqual(vars(text),vars(zh[key]),key)
   }
-  for(const file of ['app.js','shells/http.js','shells/desktop.js','shells/vscode.js']){
+  for(const file of ['app.js','tasks.js','shells/http.js','shells/desktop.js','shells/vscode.js']){
     const src=await readFile(new URL('../../ui/'+file,import.meta.url),'utf8')
     assert.doesNotMatch(src,/\p{Script=Han}/u,file)
     for(const [,key] of src.matchAll(/\b(?:tr|t)\('([^']+)'/g))assert.ok(en[key],key)
